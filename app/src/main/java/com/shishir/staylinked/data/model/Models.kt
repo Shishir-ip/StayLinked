@@ -16,7 +16,8 @@ data class DeviceInfo(
     val allowAll: Boolean = true,     // grant control to all counterpart devices
     val allowed: List<String> = emptyList(),
     val cameraEnabled: Boolean = false,
-    val battery: Int = -1
+    val battery: Int = -1,
+    val bleMac: String = ""
 )
 
 data class Reminder(
@@ -27,8 +28,24 @@ data class Reminder(
     val rssiThreshold: Int = -85,     // dBm; below this = leaving
     val graceSeconds: Int = 20,
     val snoozeMinutes: Int = 0,       // 0 = ask once only
-    val weatherTips: Boolean = true
-)
+    val weatherTips: Boolean = true,
+    // Optional time window: only remind during these days/hours
+    // (e.g. class days 08:00–14:00 → "student ID, glasses").
+    val scheduleEnabled: Boolean = false,
+    val days: List<Int> = listOf(1, 2, 3, 4, 5, 6, 7),  // ISO: 1=Mon … 7=Sun
+    val startMinute: Int = 0,         // minutes from midnight
+    val endMinute: Int = 1439
+) {
+    /** True if this checklist applies right now (schedule off = always). */
+    fun activeNow(now: java.util.Calendar = java.util.Calendar.getInstance()): Boolean {
+        if (!scheduleEnabled) return true
+        val iso = ((now.get(java.util.Calendar.DAY_OF_WEEK) + 5) % 7) + 1
+        if (iso !in days) return false
+        val min = now.get(java.util.Calendar.HOUR_OF_DAY) * 60 + now.get(java.util.Calendar.MINUTE)
+        return if (startMinute <= endMinute) min in startMinute..endMinute
+        else min >= startMinute || min <= endMinute   // overnight window
+    }
+}
 
 data class ClipMeta(
     val id: String = "",

@@ -3,6 +3,27 @@
 ## Goal
 ONE Android app (`com.shishir.staylinked`) with **Host mode** (spare/home phone: BLE departure detection, motion camera + 10s clips, WebRTC live feed source, WOL, weather tips) and **Companion mode** (carried phone: checklist notifications w/ snooze, live view + controls, clip playback), selectable at first launch and switchable in Settings. Firebase backend (Auth/Firestore/FCM), 3-day clip auto-delete, GitHub releases + private admin dashboard on Vercel.
 
+## Done so far (session 5 — v1.2.2, verified on host phone via adb)
+- **Crash fixes (from real logcat + R8 mapping deobfuscation)**:
+  - `HubService$...onDeparture` called ITSELF (Kotlin scope resolution) → StackOverflow on every departure. Fixed with explicit `this@HubService.onDeparture(...)`.
+  - WebRTC native abort: `setLocalDescription` inside `onCreateSuccess` callback = re-entrancy. All SDP/ICE ops now posted to the dedicated signaling thread (RtcHub/RtcCompanion rewritten).
+  - `core/CrashReporter.kt` added (writes crashes to Firestore `crashes` collection for remote diagnosis).
+- **Live view verified end-to-end**: synthetic Firestore offer → hub answered (923-char SDP) + **2 ICE candidates** (host + STUN) + clean teardown. Camera auto-starts on live session.
+- **Flash verified at system level** (`dumpsys media.camera`): TORCH/FIRED with camera running AND camera closed (CameraManager fallback in `CameraEngine.setTorch`, real result reporting, retry right after bind).
+- **Departure verified end-to-end**: scanner matched OPPO −78 dBm → grace → departure event with real checklist → companion notified. Root cause of earlier silence: **Location was OFF on host** (Android gates BLE scan results on location; OEM quirk despite `neverForLocation`). Enabled via adb; app now warns in Presence setup + notification when location off (`Utils.locationEnabled`).
+- **False-notification fixes (user: notified at home + on return)**:
+  - Scanner state machine UNKNOWN→PRESENT→AWAY: departure ONLY from confirmed PRESENT (sustained signal > threshold+6 for 20 s). Return-home approach can never depart. UNKNOWN+silence → silent AWAY (motion works, NO reminder).
+  - No-signal backstop is screen-aware (90 s screen-on / 240 s screen-off) and stays PRESENT if last RSSI was strong (throttling ≠ departure).
+  - Motion alerts + auto-clips gated on `isPersonAway()` — camera silent while person home/unconfirmed.
+  - `isPersonAway()` combines MAC key + companion key (phone BLE address rotates; live signal may arrive under companion key).
+  - 10-min departure cooldown; calibration margin widened to −12 dB.
+  - Companion advertiser watchdog (30 s check, restart if dead, refresh every 5 min) — ColorOS silently kills advertising; **companion phone MUST update to v1.2.2** (still on v1.2.0, its ads are currently dead → host receives no signal).
+- **Checklist scheduling**: `Reminder.scheduleEnabled/days/startMinute/endMinute` + `activeNow()`; editor UI with day chips + time pickers in RemindersScreen (e.g. class days 08:00–14:00 → student ID/glasses). Hub filters `reminders.filter { it.enabled && it.activeNow() }`.
+- **Registration no longer resets state**: `Repo.registerDevice` writes identity fields only (was merging full POJO → reset cameraEnabled/allowAll/allowed on every launch).
+- `DeviceInfo.bleMac` field added (silences Firestore mapper warning).
+- **Verified on host (ZY22FMW7XM, moto g stylus 5G 2022, Android 13)**: v1.2.2 installed, service+camera+scanner start clean, watch persists across restart, zero false events since install, crash buffer empty.
+- Android 10 install question: minSdk=26 → Android 10 IS supported; failure likely "install unknown apps" permission or old package conflict — needs the exact error text.
+
 ## Done so far (session 4 — v1.2.0 SHIPPED)
 - **Live view fixed**: root cause from Firestore session inspection — hub answered SDP but sent ZERO ICE candidates because PeerConnection calls ran on a thread pool. `rtc/RtcCore.kt` now has a dedicated signaling HandlerThread; `RtcHub.kt`/`RtcCompanion.kt` marshal all PC calls onto it. Companion has connect timeout + retry UI. HubService starts camera on-demand when a live session is requested.
 - **Presence setup (Host)**: new `ui/screens/PresenceScreen.kt` — scan ANY BLE device (companion phone or other), live RSSI + one-tap calibrate, dBm threshold + grace period stored in settings (`Models.kt` Presence fields). `ble/Ble.kt` generic scan. HubHome + MainScaffold nav wired; RemindersScreen threshold moved here.
@@ -20,8 +41,10 @@ ONE Android app (`com.shishir.staylinked`) with **Host mode** (spare/home phone:
 - Backend (unchanged): project `engaged-diode-431410-q0` (repurposed empty 2024 project; quota full). Firestore asia-south1 + rules + indexes; Google + Email/Password auth enabled; clips in Firestore chunks (`data/ClipStore.kt`) w/ 800 MB quota guard + 3-day CleanupWorker (Cloud Storage/TTL need Blaze — avoided). Admin SA key `admin-service-account.json` (gitignored). Admin deployed on Vercel (account githubaccshishir); live URL kept private — do not commit it.
 
 ## Remaining
-1. **User device test of v1.2.0**: update both phones in place → Host: Presence setup → pick companion phone (or any BLE device) → calibrate at door → enable watching → walk out → expect checklist notification. Then test Live view (should connect now), WOL button from Companion, camera clips. Report bugs with screenshots.
-2. If user later gets a card: Blaze unlocks Cloud Storage + TTL; ClipStore can be swapped back (not needed).
+1. **Publish v1.2.2 release** (APK built + host-verified; versionCode 6). Copy `app\build\outputs\apk\release\app-release.apk` → `dist\StayLinked-v1.2.2.apk`, publish via GitHub API (template: publish-release-110.ps1; rewrite credential line, never copy [REDACTED]).
+2. **User: update BOTH phones to v1.2.2** — companion especially (advertiser watchdog). Then re-calibrate in Presence setup (margin now −12 dB) and walk-out test.
+3. Android 10 phone: get exact install error text from user.
+4. If user later gets a card: Blaze unlocks Cloud Storage + TTL; ClipStore can be swapped back (not needed).
 
 ## Gotchas
 - Firebase CLI config lives at `$XDG_CONFIG_HOME/configstore/firebase-tools.json` (QwenWork shell sets XDG per session) — NOT %APPDATA%.

@@ -21,6 +21,20 @@ object Utils {
     fun uidHash(uid: String): ByteArray =
         MessageDigest.getInstance("SHA-256").digest(uid.toByteArray()).copyOfRange(0, 8)
 
+    /** Some phones deliver no BLE scan results while Location is off (OEM quirk). */
+    fun locationEnabled(ctx: Context): Boolean = runCatching {
+        val lm = ctx.getSystemService(Context.LOCATION_SERVICE) as android.location.LocationManager
+        if (android.os.Build.VERSION.SDK_INT >= 28) lm.isLocationEnabled
+        else lm.isProviderEnabled(android.location.LocationManager.GPS_PROVIDER) ||
+            lm.isProviderEnabled(android.location.LocationManager.NETWORK_PROVIDER)
+    }.getOrDefault(true)
+
+    /** BLE scans are throttled hard while the screen is off — timeouts adapt to this. */
+    fun screenOn(ctx: Context): Boolean = runCatching {
+        val pm = ctx.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
+        pm.isInteractive
+    }.getOrDefault(true)
+
     fun newId(): String = UUID.randomUUID().toString().replace("-", "").take(20)
 
     fun batteryPct(ctx: Context): Int {

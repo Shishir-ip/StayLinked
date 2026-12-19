@@ -48,6 +48,7 @@ fun RemindersScreen(vm: AppViewModel) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     SlChip(if (r.snoozeMinutes > 0) "Re-ask ${r.snoozeMinutes}m" else "Ask once")
                     if (r.weatherTips) SlChip("Weather tips")
+                    if (r.scheduleEnabled) SlChip("${daysLabel(r.days)} ${fmtMinute(r.startMinute)}–${fmtMinute(r.endMinute)}")
                 }
             }
         }
@@ -70,6 +71,7 @@ fun RemindersScreen(vm: AppViewModel) {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ReminderEditor(vm: AppViewModel, initial: Reminder, onDismiss: () -> Unit) {
     var title by remember { mutableStateOf(initial.title) }
@@ -77,6 +79,12 @@ private fun ReminderEditor(vm: AppViewModel, initial: Reminder, onDismiss: () ->
     var enabled by remember { mutableStateOf(initial.enabled) }
     var snooze by remember { mutableStateOf(initial.snoozeMinutes.toFloat()) }
     var weatherTips by remember { mutableStateOf(initial.weatherTips) }
+    var scheduleEnabled by remember { mutableStateOf(initial.scheduleEnabled) }
+    var days by remember { mutableStateOf(initial.days.toSet()) }
+    var startMinute by remember { mutableStateOf(initial.startMinute) }
+    var endMinute by remember { mutableStateOf(initial.endMinute) }
+    var pickingStart by remember { mutableStateOf(false) }
+    var pickingEnd by remember { mutableStateOf(false) }
 
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
@@ -93,6 +101,30 @@ private fun ReminderEditor(vm: AppViewModel, initial: Reminder, onDismiss: () ->
                 Spacer(Modifier.height(8.dp))
                 SlSwitchRow("Enabled", null, enabled, { enabled = it })
                 SlSwitchRow("Add weather tips", "Umbrella, water, jacket…", weatherTips, { weatherTips = it })
+                SlSwitchRow("Only at set times", "e.g. class hours → student ID, glasses", scheduleEnabled, { scheduleEnabled = it })
+                if (scheduleEnabled) {
+                    Spacer(Modifier.height(10.dp))
+                    Text("Days", style = MaterialTheme.typography.titleSmall)
+                    Spacer(Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("M", "T", "W", "T", "F", "S", "S").forEachIndexed { i, label ->
+                            val day = i + 1
+                            SlChip(label, active = day in days, onClick = {
+                                days = if (day in days) days - day else days + day
+                            })
+                        }
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        SlOutlinedButton("From ${fmtMinute(startMinute)}", { pickingStart = true }, Modifier.weight(1f))
+                        SlOutlinedButton("To ${fmtMinute(endMinute)}", { pickingEnd = true }, Modifier.weight(1f))
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "You'll only be asked about these items when you leave home during this window.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
                 Spacer(Modifier.height(12.dp))
                 Text(
                     if (snooze.toInt() == 0) "Re-ask: off (ask once)" else "Re-ask every ${snooze.toInt()} min until you tap Yes",
@@ -117,7 +149,11 @@ private fun ReminderEditor(vm: AppViewModel, initial: Reminder, onDismiss: () ->
                             items = items.split(",").map { it.trim() }.filter { it.isNotBlank() },
                             enabled = enabled,
                             snoozeMinutes = snooze.toInt(),
-                            weatherTips = weatherTips
+                            weatherTips = weatherTips,
+                            scheduleEnabled = scheduleEnabled,
+                            days = if (days.isEmpty()) listOf(1, 2, 3, 4, 5, 6, 7) else days.sorted(),
+                            startMinute = startMinute,
+                            endMinute = endMinute
                         ))
                         onDismiss()
                     }, Modifier.weight(1f))
@@ -127,4 +163,34 @@ private fun ReminderEditor(vm: AppViewModel, initial: Reminder, onDismiss: () ->
             }
         }
     }
+
+    if (pickingStart || pickingEnd) {
+        val initialMin = if (pickingStart) startMinute else endMinute
+        val tpState = rememberTimePickerState(
+            initialHour = initialMin / 60, initialMinute = initialMin % 60, is24Hour = true
+        )
+        AlertDialog(
+            onDismissRequest = { pickingStart = false; pickingEnd = false },
+            confirmButton = {
+                TextButton(onClick = {
+                    val m = tpState.hour * 60 + tpState.minute
+                    if (pickingStart) startMinute = m else endMinute = m
+                    pickingStart = false; pickingEnd = false
+                }) { Text("OK") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pickingStart = false; pickingEnd = false }) { Text("Cancel") }
+            },
+            text = { TimePicker(state = tpState) }
+        )
+    }
+}
+
+private fun fmtMinute(m: Int): String = "%02d:%02d".format(m / 60, m % 60)
+
+private fun daysLabel(days: List<Int>): String = when {
+    days.size >= 7 -> "Every day"
+    days.sorted() == listOf(1, 2, 3, 4, 5) -> "Mon–Fri"
+    days.sorted() == listOf(6, 7) -> "Weekends"
+    else -> days.sorted().joinToString("") { listOf("M", "T", "W", "T", "F", "S", "S")[it - 1] }
 }

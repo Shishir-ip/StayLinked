@@ -19,7 +19,11 @@ import java.util.Date
 
 class CompanionService : LifecycleService() {
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default +
+        kotlinx.coroutines.CoroutineExceptionHandler { _, e ->
+            android.util.Log.e("SL-Companion", "Unhandled coroutine error", e)
+            com.shishir.staylinked.core.CrashReporter.report(e)
+        })
     private var uid = ""
     private var myId = ""
     private var settings = SettingsDoc()
@@ -50,6 +54,29 @@ class CompanionService : LifecycleService() {
         } else startForeground(1002, notif)
 
         advertiser = CompanionAdvertiser(this).apply { start(uid) }
+        scope.launch {
+            delay(2500)
+            runCatching {
+                Repo.updateDevice(uid, myId, mapOf("advertising" to (advertiser?.advertising == true)))
+            }
+        }
+        // Some OEMs (ColorOS/MIUI…) silently kill BLE advertising while the
+        // service lives on. Watchdog: retry when dead, refresh every 5 min.
+        scope.launch {
+            var ticks = 0
+            while (isActive) {
+                delay(30_000)
+                ticks++
+                val a = advertiser ?: continue
+                if (!a.advertising || ticks % 10 == 0) {
+                    android.util.Log.i("SL-BLE", "Advertiser watchdog: refresh (advertising=${a.advertising})")
+                    a.stop()
+                    a.start(uid)
+                    delay(2000)
+                    runCatching { Repo.updateDevice(uid, myId, mapOf("advertising" to a.advertising)) }
+                }
+            }
+        }
 
         scope.launch { Repo.settingsFlow(uid).collectLatest { settings = it } }
         scope.launch {
@@ -60,7 +87,7 @@ class CompanionService : LifecycleService() {
             }
         }
         scope.launch {
-            Repo.commandsFlow(uid, myId, startedAt).collectLatest { cmds ->
+            Repo.commandsFlow(uid, myId).collectLatest { cmds ->
                 cmds.forEach { cmd ->
                     if (cmd.type == "notify") {
                         Notifier.showSimple(this@CompanionService, Notifier.CH_GENERAL,

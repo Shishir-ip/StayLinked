@@ -57,7 +57,14 @@ object Repo {
     }
 
     suspend fun registerDevice(uid: String, d: DeviceInfo) {
-        devices(uid).document(d.id).set(d, SetOptions.merge()).await()
+        // Write identity/status fields ONLY. A full-POJO merge would reset
+        // user-controlled fields (cameraEnabled, allowAll, allowed) on every launch.
+        val fields = mapOf<String, Any?>(
+            "id" to d.id, "uid" to d.uid, "role" to d.role, "name" to d.name,
+            "model" to d.model, "appVersion" to d.appVersion, "online" to d.online,
+            "lastSeen" to d.lastSeen, "fcmToken" to d.fcmToken, "battery" to d.battery
+        )
+        devices(uid).document(d.id).set(fields, SetOptions.merge()).await()
     }
 
     suspend fun heartbeat(uid: String, id: String, battery: Int) {
@@ -122,9 +129,10 @@ object Repo {
         return id
     }
 
-    fun commandsFlow(uid: String, myId: String, since: Date): Flow<List<CommandEvent>> = callbackFlow {
-        val reg = commands(uid).whereGreaterThan("createdAt", since)
-            .orderBy("createdAt", Query.Direction.ASCENDING).limit(50)
+    fun commandsFlow(uid: String, myId: String): Flow<List<CommandEvent>> = callbackFlow {
+        // No "since" filter: pending commands must still be processed after a
+        // service restart (otherwise they stay pending forever).
+        val reg = commands(uid).orderBy("createdAt", Query.Direction.DESCENDING).limit(50)
             .addSnapshotListener { snap, _ ->
                 val list = snap?.documents?.mapNotNull { it.toObject(CommandEvent::class.java) }
                     ?.filter { (it.to == myId || it.to == "all") && it.status == "pending" } ?: emptyList()
@@ -197,5 +205,18 @@ object Repo {
 
     suspend fun endSession(uid: String, id: String) {
         runCatching { sessions(uid).document(id).update("status", "ended").await() }
+    }
+
+    /** After a hub restart, sessions older than 2 min can never connect — end them. */
+    suspend fun endStaleSessions(uid: String, hubId: String) {
+        val cutoff = Date(System.currentTimeMillis() - 120_000)
+        sessions(uid).whereEqualTo("hubId", hubId)
+            .whereIn("status", listOf("offering", "active"))
+            .get().await().documents.forEach { doc ->
+                val s = doc.toObject(SessionDoc::class.java) ?: return@forEach
+                if (s.createdAt.before(cutoff)) {
+                    runCatching { doc.reference.update("status", "ended").await() }
+                }
+            }
     }
 }

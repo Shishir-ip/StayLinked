@@ -6,6 +6,7 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleService
 import com.shishir.staylinked.StayLinkedApp
 import com.shishir.staylinked.ble.HubScanner
@@ -22,11 +23,14 @@ import com.shishir.staylinked.weather.WeatherClient
 import com.shishir.staylinked.wol.WolSender
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collectLatest
-import java.util.Date
 
 class HubService : LifecycleService() {
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default +
+        kotlinx.coroutines.CoroutineExceptionHandler { _, e ->
+            android.util.Log.e("SL-Hub", "Unhandled coroutine error", e)
+            com.shishir.staylinked.core.CrashReporter.report(e)
+        })
     private var uid = ""
     private var myId = ""
     private var settings = SettingsDoc()
@@ -45,7 +49,8 @@ class HubService : LifecycleService() {
     private var watchEnabled = false
     private var liveSessions = 0
     private var scannerMode = ""
-    private val startedAt = Date()
+    private var locationWarned = false
+    private val handledCmds = mutableSetOf<String>()
 
     override fun onBind(intent: Intent): IBinder? {
         super.onBind(intent)
@@ -83,17 +88,24 @@ class HubService : LifecycleService() {
                         cam.prefs.aspect, cam.prefs.quality)
                 }
             }
+            // Motion alerts + auto clips only when the tracked person is AWAY.
+            // While they're home (or presence not yet confirmed), the camera
+            // stays silent — no "motion" spam from the person living there.
+            cam.motionGate = {
+                !settings.presence.enabled || scanner?.isPersonAway(trackedKey()) == true
+            }
         }
         alarm = AlarmPlayer(this)
         rtcHub = RtcHub(this, uid, myId, scope, camera!!,
             onLiveStart = { scope.launch { onLiveSessionStart() } },
             onLiveEnd = { scope.launch { onLiveSessionEnd() } })
         scanner = HubScanner(this).also { s ->
+            s.onState = { k, st -> RssiBus.lastState = st; RssiBus.lastStateKey = k }
             s.listener = object : HubScanner.Listener {
                 override fun onRssi(deviceKey: String, rssi: Int, smoothed: Double) {
                     RssiBus.publish(deviceKey, rssi, smoothed)
                 }
-                override fun onDeparture(deviceKey: String) { onDeparture(deviceKey) }
+                override fun onDeparture(deviceKey: String) { this@HubService.onDeparture(deviceKey) }
                 override fun onReturn(deviceKey: String) {
                     scope.launch {
                         runCatching {
@@ -112,10 +124,15 @@ class HubService : LifecycleService() {
             watchEnabled = me?.cameraEnabled == true
             reconcileCamera()
         } }
-        scope.launch { Repo.commandsFlow(uid, myId, startedAt).collectLatest { cmds -> cmds.forEach { handleCommand(it) } } }
+        scope.launch { Repo.commandsFlow(uid, myId).collectLatest { cmds ->
+            cmds.forEach { if (handledCmds.add(it.id)) handleCommand(it) }
+        } }
         scope.launch { Repo.incomingSessionsFlow(uid, myId).collectLatest { sessions ->
             sessions.forEach { rtcHub?.handleSession(it) }
         } }
+        // Sessions left over from a previous run (e.g. after a crash) can never
+        // connect again — mark them ended so companions don't hang on them.
+        scope.launch { runCatching { Repo.endStaleSessions(uid, myId) } }
 
         heartbeat = scope.launch {
             while (isActive) {
@@ -138,6 +155,12 @@ class HubService : LifecycleService() {
 
     private suspend fun startCamera() {
         try {
+            if (ContextCompat.checkSelfPermission(this, android.Manifest.permission.CAMERA)
+                != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                Notifier.showSimple(this, Notifier.CH_GENERAL, "Camera permission needed",
+                    "Open StayLinked (Host mode) and grant camera permission to enable watching.")
+                return
+            }
             if (Build.VERSION.SDK_INT >= 29) {
                 startForeground(1001, Notifier.serviceNotification(this, "Camera watching for motion"),
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or
@@ -145,7 +168,11 @@ class HubService : LifecycleService() {
             }
             camera?.start(settings.camera)
             cameraStarted = true
-        } catch (e: Exception) {
+            android.util.Log.i("SL-Hub", "Camera started (watch=$watchEnabled live=$liveSessions)")
+        } catch (e: Throwable) {
+            android.util.Log.e("SL-Hub", "Camera start failed", e)
+            com.shishir.staylinked.core.CrashReporter.report(e)
+            runCatching { startForegroundCompat(ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE or ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC) }
             Notifier.showSimple(this, Notifier.CH_GENERAL, "Camera paused",
                 "Open StayLinked (Host mode) once to resume the camera (Android background restriction).")
         }
@@ -195,6 +222,11 @@ class HubService : LifecycleService() {
         val s = scanner ?: return
         s.threshold = p.threshold
         s.graceSeconds = p.graceSeconds
+        if (p.enabled && !Utils.locationEnabled(this) && !locationWarned) {
+            locationWarned = true
+            Notifier.showSimple(this, Notifier.CH_GENERAL, "Location is off — detection paused",
+                "This phone needs Location turned on to receive Bluetooth signals. Open Presence setup in StayLinked.")
+        }
         val mode = when {
             !p.enabled -> ""
             p.source == "device" && p.deviceAddress.isNotBlank() -> "device:${p.deviceAddress.uppercase()}"
@@ -209,16 +241,26 @@ class HubService : LifecycleService() {
         }
     }
 
+    /** Which BLE key represents the tracked person (per Presence setup). */
+    private fun trackedKey(): String {
+        val p = settings.presence
+        return if (p.source == "device" && p.deviceAddress.isNotBlank())
+            p.deviceAddress.uppercase() else HubScanner.COMPANION_KEY
+    }
+
     private fun onDeparture(deviceKey: String) {
         val now = System.currentTimeMillis()
-        if (now - lastDepartureMs < 60_000) return
+        // One reminder burst per trip — never repeat within 10 minutes.
+        if (now - lastDepartureMs < 600_000) return
         lastDepartureMs = now
+        android.util.Log.i("SL-Hub", "Departure detected for $deviceKey — notifying companions")
         scope.launch {
             val tips = if (settings.weather.enabled) {
                 val w = WeatherClient.fetch(settings.weather)
                 if (w != null) WeatherAdvisor.tips(w, settings.weather.rules) else emptyList()
             } else emptyList()
-            val active = reminders.filter { it.enabled }
+            val active = reminders.filter { it.enabled && it.activeNow() }
+            android.util.Log.i("SL-Hub", "Active checklists for this departure: ${active.size}/${reminders.size}")
             if (active.isEmpty()) {
                 runCatching {
                     Repo.addEvent(uid, EventDoc(type = "departure", deviceId = myId, deviceName = deviceName(),
@@ -245,8 +287,8 @@ class HubService : LifecycleService() {
                 when (cmd.type) {
                     "camera_on" -> { Repo.updateDevice(uid, myId, mapOf("cameraEnabled" to true)); "ok" }
                     "camera_off" -> { Repo.updateDevice(uid, myId, mapOf("cameraEnabled" to false)); "ok" }
-                    "flash_on" -> { camera?.setTorch(true); "ok" }
-                    "flash_off" -> { camera?.setTorch(false); "ok" }
+                    "flash_on" -> if (camera?.setTorch(true) == true) "ok" else "error: torch unavailable"
+                    "flash_off" -> if (camera?.setTorch(false) == true) "ok" else "error: torch unavailable"
                     "alarm_on" -> { alarm?.start(); "ok" }
                     "alarm_off" -> { alarm?.stop(); "ok" }
                     "clip_now" -> { camera?.startClip(settings.camera.clipSeconds); "ok" }
@@ -294,6 +336,8 @@ object RssiBus {
     @Volatile var lastKey: String = ""
     @Volatile var lastRssi: Int = 0
     @Volatile var lastSmoothed: Double = 0.0
+    @Volatile var lastState: String = "detecting"   // detecting | home | away
+    @Volatile var lastStateKey: String = ""
 
     fun publish(key: String, rssi: Int, smoothed: Double) {
         lastKey = key; lastRssi = rssi; lastSmoothed = smoothed

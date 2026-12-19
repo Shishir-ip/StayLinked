@@ -11,7 +11,9 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
 import com.shishir.staylinked.core.Utils
 import com.shishir.staylinked.data.model.CameraPrefs
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.guava.await
+import kotlinx.coroutines.withContext
 import org.webrtc.CapturerObserver
 import org.webrtc.VideoFrame
 import java.io.File
@@ -27,10 +29,13 @@ class CameraEngine(
 ) {
     var prefs = CameraPrefs()
         private set
-    var rtcObserver: CapturerObserver? = null
+    @Volatile var rtcObserver: CapturerObserver? = null
     var onMotion: (() -> Unit)? = null
     var onClipReady: ((File, Int) -> Unit)? = null
     var onStateChanged: ((running: Boolean, recording: Boolean) -> Unit)? = null
+    /** When set, motion alerts + auto clips only fire if this returns true
+     *  (used to stay silent while the tracked person is home). */
+    @Volatile var motionGate: (() -> Boolean)? = null
 
     private val executor = Executors.newSingleThreadExecutor()
     private val main = android.os.Handler(android.os.Looper.getMainLooper())
@@ -75,8 +80,11 @@ class CameraEngine(
         prefs = newPrefs
         val p = ProcessCameraProvider.getInstance(ctx).await()
         provider = p
-        bind(p)
+        // CameraX binds lifecycle observers — MUST happen on the main thread,
+        // otherwise LifecycleRegistry throws and the service coroutine dies.
+        withContext(Dispatchers.Main) { bind(p) }
         isRunning = true
+        android.util.Log.i("SL-Cam", "Camera bound (quality=${effectiveQuality()} aspect=${prefs.aspect})")
         onStateChanged?.invoke(true, isRecording)
     }
 
@@ -120,6 +128,7 @@ class CameraEngine(
         val selectorCam = CameraSelector.DEFAULT_BACK_CAMERA
         camera = p.bindToLifecycle(lifecycle, selectorCam, group)
         videoCaptureRef = videoCapture
+        if (torchDesired) runCatching { camera?.cameraControl?.enableTorch(true) }
     }
 
     private var videoCaptureRef: VideoCapture<Recorder>? = null
@@ -129,8 +138,10 @@ class CameraEngine(
             val now = System.currentTimeMillis()
             if (motion.process(image, prefs.motionSensitivity)) {
                 lastMotionMs = now
-                onMotion?.invoke()
-                maybeStartClip(now)
+                if (motionGate?.invoke() != false) {
+                    onMotion?.invoke()
+                    maybeStartClip(now)
+                }
             } else if (prefs.continuous && isRecording && now - lastMotionMs < 3000) {
                 // keep rolling in continuous mode
             }
@@ -199,8 +210,38 @@ class CameraEngine(
         recording = null
     }
 
-    fun setTorch(on: Boolean) {
-        runCatching { camera?.cameraControl?.enableTorch(on) }
+    @Volatile private var torchDesired = false
+
+    /** Returns true only if the torch actually switched. Works with or without the camera bound. */
+    fun setTorch(on: Boolean): Boolean {
+        torchDesired = on
+        val cam = camera
+        if (cam != null && isRunning) {
+            // Right after binding, the first enableTorch can fail — retry briefly.
+            repeat(3) { attempt ->
+                val ok = runCatching { cam.cameraControl.enableTorch(on).get() }.isSuccess
+                android.util.Log.i("SL-Cam", "Torch via CameraX: on=$on ok=$ok (attempt ${attempt + 1})")
+                if (ok) return true
+                Thread.sleep(250)
+            }
+        }
+        return torchViaManager(on)
+    }
+
+    private fun torchViaManager(on: Boolean): Boolean = runCatching {
+        val cm = ctx.getSystemService(Context.CAMERA_SERVICE) as android.hardware.camera2.CameraManager
+        val id = cm.cameraIdList.firstOrNull { cid ->
+            val ch = cm.getCameraCharacteristics(cid)
+            ch.get(android.hardware.camera2.CameraCharacteristics.FLASH_INFO_AVAILABLE) == true &&
+                ch.get(android.hardware.camera2.CameraCharacteristics.LENS_FACING) ==
+                    android.hardware.camera2.CameraCharacteristics.LENS_FACING_BACK
+        } ?: return false
+        cm.setTorchMode(id, on)
+        android.util.Log.i("SL-Cam", "Torch via CameraManager: on=$on ok=true")
+        true
+    }.getOrElse {
+        android.util.Log.w("SL-Cam", "Torch failed: ${it.message}")
+        false
     }
 
     fun applyPrefs(p: CameraPrefs) {
@@ -208,12 +249,13 @@ class CameraEngine(
         prefs = p
         if (rebind && isRunning) {
             stopClip()
-            provider?.let { bind(it) }
+            main.post { provider?.let { runCatching { bind(it) } } }
         }
     }
 
     fun stop() {
         stopClip()
+        torchDesired = false
         isRunning = false
         rtcObserver = null
         main.post { provider?.unbindAll() }

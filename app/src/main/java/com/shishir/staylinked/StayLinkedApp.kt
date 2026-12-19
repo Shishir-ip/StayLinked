@@ -19,6 +19,7 @@ class StayLinkedApp : Application() {
         super.onCreate()
         instance = this
         FirebaseApp.initializeApp(this)
+        com.shishir.staylinked.core.CrashReporter.install()
         Notifier.createChannels(this)
         WorkManager.getInstance(this).enqueueUniquePeriodicWork(
             "clip-cleanup", ExistingPeriodicWorkPolicy.KEEP,

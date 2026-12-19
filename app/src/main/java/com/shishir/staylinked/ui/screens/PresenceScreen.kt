@@ -26,8 +26,12 @@ import kotlinx.coroutines.delay
 @Composable
 fun PresenceScreen(vm: AppViewModel, nav: NavController) {
     val settings by vm.settings.collectAsState()
+    val devices by vm.devices.collectAsState()
     val p = settings.presence
     val ctx = LocalContext.current
+    val companionNames = remember(devices) {
+        devices.filter { it.role == "companion" }.map { it.name.lowercase() }.toSet()
+    }
 
     var scanning by remember { mutableStateOf(false) }
     var discovered by remember { mutableStateOf<List<DiscoveredDevice>>(emptyList()) }
@@ -37,12 +41,27 @@ fun PresenceScreen(vm: AppViewModel, nav: NavController) {
         onDispose { discovery.stop() }
     }
 
+    var locOn by remember { mutableStateOf(com.shishir.staylinked.core.Utils.locationEnabled(ctx)) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            locOn = com.shishir.staylinked.core.Utils.locationEnabled(ctx)
+            delay(3000)
+        }
+    }
+
     var liveRssi by remember { mutableStateOf(RssiBus.lastSmoothed) }
     var liveKey by remember { mutableStateOf(RssiBus.lastKey) }
+    var detState by remember { mutableStateOf(RssiBus.lastState) }
     DisposableEffect(Unit) {
         val l: (String, Int, Double) -> Unit = { k, _, sm -> liveKey = k; liveRssi = sm }
         RssiBus.add(l)
         onDispose { RssiBus.remove(l) }
+    }
+    LaunchedEffect(Unit) {
+        while (true) {
+            detState = RssiBus.lastState
+            delay(1000)
+        }
     }
 
     fun save(transform: (com.shishir.staylinked.data.model.PresencePrefs) -> com.shishir.staylinked.data.model.PresencePrefs) {
@@ -50,6 +69,33 @@ fun PresenceScreen(vm: AppViewModel, nav: NavController) {
     }
 
     SlScreen("Presence detection", "Choose the Bluetooth device that tells the home phone you're still home.", nav) {
+        if (!locOn) {
+            SlCard(Modifier.fillMaxWidth()) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.LocationOff, null, tint = WarnAmber)
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("Location is off", style = MaterialTheme.typography.titleMedium, color = WarnAmber)
+                        Text(
+                            "This phone delivers no Bluetooth scan results while Location is off, so departure detection can't work. Turn Location on (the app never reads your GPS position).",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                SlButton(
+                    text = "Turn on Location",
+                    icon = Icons.Rounded.MyLocation,
+                    onClick = {
+                        runCatching {
+                            ctx.startActivity(android.content.Intent(android.provider.Settings.ACTION_LOCATION_SOURCE_SETTINGS))
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+            Spacer(Modifier.height(16.dp))
+        }
         SlCard(Modifier.fillMaxWidth()) {
             SlSwitchRow(
                 title = "Departure detection",
@@ -116,11 +162,19 @@ fun PresenceScreen(vm: AppViewModel, nav: NavController) {
                     Spacer(Modifier.height(10.dp))
                     discovered.forEach { d ->
                         val selected = d.address.equals(p.deviceAddress, ignoreCase = true)
+                        val isCompanionPhone = d.name.lowercase() in companionNames
                         SlCard(
                             Modifier.fillMaxWidth().padding(bottom = 8.dp),
                             onClick = {
-                                save { it.copy(deviceAddress = d.address, deviceName = d.name) }
-                                vm.toast("Now tracking ${d.name}")
+                                if (isCompanionPhone) {
+                                    // Phones rotate their Bluetooth address — track the
+                                    // app's private signal instead, which always works.
+                                    save { it.copy(source = "companion", deviceAddress = "", deviceName = "") }
+                                    vm.toast("${d.name} is your companion phone — tracking via app signal")
+                                } else {
+                                    save { it.copy(deviceAddress = d.address, deviceName = d.name) }
+                                    vm.toast("Now tracking ${d.name}")
+                                }
                             }
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -131,9 +185,12 @@ fun PresenceScreen(vm: AppViewModel, nav: NavController) {
                                 Spacer(Modifier.width(10.dp))
                                 Column(Modifier.weight(1f)) {
                                     Text(d.name, style = MaterialTheme.typography.titleSmall)
-                                    Text(d.address + if (d.bonded) " · paired" else "",
+                                    Text(
+                                        if (isCompanionPhone) "Your companion phone · uses app signal"
+                                        else d.address + if (d.bonded) " · paired" else "",
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
                                 }
                                 if (d.rssi != 0) Text("${d.rssi} dBm", style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -152,16 +209,28 @@ fun PresenceScreen(vm: AppViewModel, nav: NavController) {
         SectionHeader("Leaving threshold")
         SlCard(Modifier.fillMaxWidth()) {
             val showLive = p.enabled && liveKey.isNotEmpty() &&
-                (p.source == "companion" || liveKey.equals(p.deviceAddress, ignoreCase = true))
-            if (showLive) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    StatusDot(true)
-                    Spacer(Modifier.width(10.dp))
-                    Text("Live signal right now: ${liveRssi.toInt()} dBm",
+                (p.source == "companion" || liveKey == "companion" || liveKey.equals(p.deviceAddress, ignoreCase = true))
+            if (p.enabled) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    SlChip(
+                        when (detState) { "home" -> "You're home"; "away" -> "Away"; else -> "Detecting…" },
+                        active = detState == "home"
+                    )
+                    if (showLive) Text("Live: ${liveRssi.toInt()} dBm",
                         style = MaterialTheme.typography.titleMedium, color = LiveGreen)
                 }
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    when (detState) {
+                        "home" -> "Reminders are armed — they fire only when you leave."
+                        "away" -> "The tracked device is out of range. Motion alerts are active."
+                        else -> "Waiting for a steady signal to confirm you're home…"
+                    },
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
                 Spacer(Modifier.height(10.dp))
-            } else if (p.enabled) {
+            }
+            if (!showLive && p.enabled) {
                 Text("Waiting for the tracked device's signal… make sure Bluetooth is on and the device is nearby.",
                     style = MaterialTheme.typography.bodySmall, color = WarnAmber)
                 Spacer(Modifier.height(10.dp))
@@ -179,16 +248,16 @@ fun PresenceScreen(vm: AppViewModel, nav: NavController) {
             if (showLive) {
                 Spacer(Modifier.height(12.dp))
                 SlOutlinedButton(
-                    "Calibrate: use current signal − 6 dB",
+                    "Calibrate: use current signal − 12 dB",
                     {
-                        val t = (liveRssi.toInt() - 6).coerceIn(-100, -50)
+                        val t = (liveRssi.toInt() - 12).coerceIn(-100, -50)
                         save { it.copy(threshold = t) }
                         vm.toast("Threshold set to $t dBm — walk out to test")
                     },
                     Modifier.fillMaxWidth(), icon = Icons.Rounded.MyLocation
                 )
                 Spacer(Modifier.height(6.dp))
-                Text("Stand where you want the reminder to trigger (e.g. at your door), then tap calibrate.",
+                Text("Stand where you want the reminder to trigger (e.g. at your door), then tap calibrate. The 12 dB margin keeps normal signal dips at home from triggering it.",
                     style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Spacer(Modifier.height(14.dp))

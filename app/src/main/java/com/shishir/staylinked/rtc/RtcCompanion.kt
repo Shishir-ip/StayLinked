@@ -47,6 +47,7 @@ class RtcCompanion(
         val conn = factory.createPeerConnection(RtcCore.iceServers(), object : PeerConnection.Observer {
             override fun onSignalingChange(p0: PeerConnection.SignalingState?) {}
             override fun onIceConnectionChange(state: PeerConnection.IceConnectionState?) {
+                android.util.Log.i("SL-RTC", "Companion $id ICE: $state")
                 when (state) {
                     PeerConnection.IceConnectionState.CONNECTED, PeerConnection.IceConnectionState.COMPLETED -> {
                         live = true
@@ -54,7 +55,6 @@ class RtcCompanion(
                         onState?.invoke("live")
                     }
                     PeerConnection.IceConnectionState.FAILED -> {
-                        onState?.invoke("failed")
                         stop()
                         onState?.invoke("failed")
                     }
@@ -102,26 +102,36 @@ class RtcCompanion(
             conn.createOffer(object : SdpObserver {
                 override fun onCreateSuccess(offer: SessionDescription?) {
                     offer ?: return
-                    conn.setLocalDescription(object : SdpObserver {
-                        override fun onCreateSuccess(p0: SessionDescription?) {}
-                        override fun onSetSuccess() {
-                            scope.launch {
-                                runCatching {
-                                    Repo.createSession(uid, SessionDoc(
-                                        id = id, hubId = hubId, companionId = myId,
-                                        status = "offering",
-                                        offerType = offer.type.canonicalForm(), offerSdp = offer.description,
-                                        quality = quality, aspect = aspect, talk = micGranted
-                                    ))
+                    // Post: calling setLocalDescription inline here re-enters the
+                    // native signaling stack and aborts the process (SIGABRT).
+                    RtcCore.onRtc {
+                        conn.setLocalDescription(object : SdpObserver {
+                            override fun onCreateSuccess(p0: SessionDescription?) {}
+                            override fun onSetSuccess() {
+                                android.util.Log.i("SL-RTC", "Companion offer set, creating session $id")
+                                scope.launch {
+                                    runCatching {
+                                        Repo.createSession(uid, SessionDoc(
+                                            id = id, hubId = hubId, companionId = myId,
+                                            status = "offering",
+                                            offerType = offer.type.canonicalForm(), offerSdp = offer.description,
+                                            quality = quality, aspect = aspect, talk = micGranted
+                                        ))
+                                    }.onFailure { android.util.Log.e("SL-RTC", "createSession failed", it) }
                                 }
                             }
-                        }
-                        override fun onCreateFailure(p0: String?) {}
-                        override fun onSetFailure(p0: String?) {}
-                    }, offer)
+                            override fun onCreateFailure(p0: String?) {}
+                            override fun onSetFailure(p0: String?) {
+                                android.util.Log.e("SL-RTC", "setLocalDescription(offer) failed: $p0")
+                            }
+                        }, offer)
+                    }
                 }
                 override fun onSetSuccess() {}
-                override fun onCreateFailure(p0: String?) { onState?.invoke("failed") }
+                override fun onCreateFailure(p0: String?) {
+                    android.util.Log.e("SL-RTC", "createOffer failed: $p0")
+                    onState?.invoke("failed")
+                }
                 override fun onSetFailure(p0: String?) {}
             }, MediaConstraints())
         }
@@ -146,11 +156,16 @@ class RtcCompanion(
                             conn.setRemoteDescription(object : SdpObserver {
                                 override fun onCreateSuccess(p0: SessionDescription?) {}
                                 override fun onSetSuccess() {
-                                    pendingRemote.forEach { conn.addIceCandidate(it) }
-                                    pendingRemote.clear()
+                                    android.util.Log.i("SL-RTC", "Companion answer set for $id")
+                                    RtcCore.onRtc {
+                                        pendingRemote.forEach { conn.addIceCandidate(it) }
+                                        pendingRemote.clear()
+                                    }
                                 }
                                 override fun onCreateFailure(p0: String?) {}
-                                override fun onSetFailure(p0: String?) {}
+                                override fun onSetFailure(p0: String?) {
+                                    android.util.Log.e("SL-RTC", "setRemoteDescription(answer) failed: $p0")
+                                }
                             }, SessionDescription(SessionDescription.Type.ANSWER, doc.answerSdp))
                         }
                     }
