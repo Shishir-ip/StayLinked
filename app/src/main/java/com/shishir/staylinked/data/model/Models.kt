@@ -1,0 +1,131 @@
+package com.shishir.staylinked.data.model
+
+import com.google.firebase.Timestamp
+import java.util.Date
+
+data class DeviceInfo(
+    val id: String = "",
+    val uid: String = "",
+    val role: String = "",            // "main" | "companion"
+    val name: String = "",
+    val model: String = "",
+    val appVersion: String = "",
+    val online: Boolean = false,
+    val lastSeen: Date? = null,
+    val fcmToken: String = "",
+    val allowAll: Boolean = true,     // grant control to all counterpart devices
+    val allowed: List<String> = emptyList(),
+    val cameraEnabled: Boolean = false,
+    val battery: Int = -1
+)
+
+data class Reminder(
+    val id: String = "",
+    val title: String = "",
+    val items: List<String> = emptyList(),
+    val enabled: Boolean = true,
+    val rssiThreshold: Int = -85,     // dBm; below this = leaving
+    val graceSeconds: Int = 20,
+    val snoozeMinutes: Int = 0,       // 0 = ask once only
+    val weatherTips: Boolean = true
+)
+
+data class ClipMeta(
+    val id: String = "",
+    val hubId: String = "",
+    val hubName: String = "",
+    val path: String = "",
+    val createdAt: Date = Date(),
+    val expiresAt: Date = Date(),
+    val durationSec: Int = 10,
+    val aspect: String = "16:9",
+    val quality: String = "auto",
+    val sizeBytes: Long = 0
+)
+
+data class CommandEvent(
+    val id: String = "",
+    val from: String = "",
+    val to: String = "",              // device id or "all"
+    val type: String = "",
+    val payload: Map<String, String> = emptyMap(),
+    val createdAt: Date = Date(),
+    val status: String = "pending",   // pending | done | failed
+    val result: String = ""
+)
+
+data class EventDoc(
+    val id: String = "",
+    val type: String = "",            // departure | return | motion | clip | info
+    val deviceId: String = "",
+    val deviceName: String = "",
+    val createdAt: Date = Date(),
+    val data: Map<String, String> = emptyMap(),
+    val ack: Boolean = false
+)
+
+data class SessionDoc(
+    val id: String = "",
+    val hubId: String = "",
+    val companionId: String = "",
+    val status: String = "offering",  // offering | active | ended
+    val offerType: String = "",
+    val offerSdp: String = "",
+    val answerType: String = "",
+    val answerSdp: String = "",
+    val quality: String = "auto",
+    val aspect: String = "16:9",
+    val talk: Boolean = false,
+    val createdAt: Date = Date()
+)
+
+data class IceCandidateDoc(
+    val sdpMid: String = "",
+    val sdpMLineIndex: Int = 0,
+    val candidate: String = ""
+)
+
+data class WolTarget(
+    val id: String = "",
+    val name: String = "My Laptop",
+    val mac: String = "",
+    val ip: String = "255.255.255.255",
+    val port: Int = 9
+)
+
+data class CameraPrefs(
+    val quality: String = "auto",     // auto | sd | hd | fhd
+    val aspect: String = "16:9",      // 16:9 | 9:16 | 1:1 | 4:3
+    val clipSeconds: Int = 10,
+    val motionSensitivity: Int = 5,   // 1..10
+    val motionCooldownSec: Int = 15,
+    val continuous: Boolean = false,
+    val recordAudio: Boolean = true,
+    val fps: Int = 30
+)
+
+data class WeatherPrefs(
+    val enabled: Boolean = true,
+    val provider: String = "open-meteo", // open-meteo | owm
+    val owmKey: String = "",
+    val lat: Double = 23.8103,
+    val lon: Double = 90.4125,
+    val locationName: String = "Dhaka",
+    val rules: Map<String, Boolean> = mapOf(
+        "umbrella" to true, "heat" to true, "cold" to true,
+        "uv" to true, "wind" to true, "storm" to true
+    )
+)
+
+data class SettingsDoc(
+    val theme: String = "system",     // system | light | dark
+    val camera: CameraPrefs = CameraPrefs(),
+    val weather: WeatherPrefs = WeatherPrefs(),
+    val wolTargets: List<WolTarget> = emptyList(),
+    val autoUpdateCheck: Boolean = true,
+    val notifyClips: Boolean = true,
+    val notifyMotion: Boolean = true,
+    val notifyDeparture: Boolean = true,
+    val standbyClock: Boolean = true,
+    val updatedAt: Date = Date()
+)

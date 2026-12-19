@@ -1,0 +1,261 @@
+package com.shishir.staylinked.service
+
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.os.IBinder
+import android.os.PowerManager
+import androidx.lifecycle.LifecycleService
+import com.shishir.staylinked.StayLinkedApp
+import com.shishir.staylinked.ble.HubScanner
+import com.shishir.staylinked.camera.CameraEngine
+import com.shishir.staylinked.camera.ClipUploader
+import com.shishir.staylinked.core.Utils
+import com.shishir.staylinked.data.Repo
+import com.shishir.staylinked.data.model.*
+import com.shishir.staylinked.fcm.Notifier
+import com.shishir.staylinked.media.AlarmPlayer
+import com.shishir.staylinked.rtc.RtcHub
+import com.shishir.staylinked.weather.WeatherAdvisor
+import com.shishir.staylinked.weather.WeatherClient
+import com.shishir.staylinked.wol.WolSender
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.collectLatest
+import java.util.Date
+
+class HubService : LifecycleService() {
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private var uid = ""
+    private var myId = ""
+    private var settings = SettingsDoc()
+    private var reminders = listOf<Reminder>()
+    private var devices = listOf<DeviceInfo>()
+    private var camera: CameraEngine? = null
+    private var rtcHub: RtcHub? = null
+    private var scanner: HubScanner? = null
+    private var alarm: AlarmPlayer? = null
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var heartbeat: Job? = null
+    private var lastDepartureMs = 0L
+    private var lastMotionNotifyMs = 0L
+    private var cameraStarted = false
+    private val startedAt = Date()
+
+    override fun onBind(intent: Intent): IBinder? {
+        super.onBind(intent)
+        return null
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        super.onStartCommand(intent, flags, startId)
+        if (intent?.action == ACTION_STOP) { stopSelf(); return START_NOT_STICKY }
+        val u = Repo.uid
+        if (u == null) { stopSelf(); return START_NOT_STICKY }
+        if (uid.isNotEmpty()) return START_STICKY
+        uid = u
+        myId = Utils.deviceId(this)
+
+        startForegroundCompat(ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE or ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "staylinked:hub").apply { acquire(12 * 3600 * 1000L) }
+
+        camera = CameraEngine(this, this).also { cam ->
+            cam.onMotion = {
+                val now = System.currentTimeMillis()
+                if (now - lastMotionNotifyMs > 30_000) {
+                    lastMotionNotifyMs = now
+                    scope.launch {
+                        runCatching {
+                            Repo.addEvent(uid, EventDoc(type = "motion", deviceId = myId, deviceName = deviceName()))
+                        }
+                    }
+                }
+            }
+            cam.onClipReady = { file, dur ->
+                scope.launch {
+                    ClipUploader.upload(this@HubService, uid, myId, deviceName(), file, dur,
+                        cam.prefs.aspect, cam.prefs.quality)
+                }
+            }
+        }
+        alarm = AlarmPlayer(this)
+        rtcHub = RtcHub(this, uid, myId, scope, camera!!)
+        scanner = HubScanner(this).also { s ->
+            s.listener = object : HubScanner.Listener {
+                override fun onRssi(deviceKey: String, rssi: Int, smoothed: Double) {
+                    RssiBus.publish(deviceKey, rssi, smoothed)
+                }
+                override fun onDeparture(deviceKey: String) { onDeparture(deviceKey) }
+                override fun onReturn(deviceKey: String) {
+                    scope.launch {
+                        runCatching {
+                            Repo.addEvent(uid, EventDoc(type = "return", deviceId = myId, deviceName = deviceName()))
+                        }
+                    }
+                }
+            }
+            s.start(uid)
+        }
+
+        scope.launch { Repo.settingsFlow(uid).collectLatest { s -> onSettings(s) } }
+        scope.launch { Repo.remindersFlow(uid).collectLatest { r ->
+            reminders = r
+            r.firstOrNull { it.enabled }?.let {
+                scanner?.threshold = it.rssiThreshold
+                scanner?.graceSeconds = it.graceSeconds
+            }
+        } }
+        scope.launch { Repo.devicesFlow(uid).collectLatest { list ->
+            devices = list
+            val me = list.firstOrNull { it.id == myId }
+            if (me != null) {
+                if (me.cameraEnabled && !cameraStarted) startCamera()
+                else if (!me.cameraEnabled && cameraStarted) stopCamera()
+            }
+        } }
+        scope.launch { Repo.commandsFlow(uid, myId, startedAt).collectLatest { cmds -> cmds.forEach { handleCommand(it) } } }
+        scope.launch { Repo.incomingSessionsFlow(uid, myId).collectLatest { sessions ->
+            sessions.forEach { rtcHub?.handleSession(it) }
+        } }
+
+        heartbeat = scope.launch {
+            while (isActive) {
+                runCatching { Repo.heartbeat(uid, myId, Utils.batteryPct(this@HubService)) }
+                delay(30_000)
+            }
+        }
+        scope.launch { runCatching { Repo.setOnline(uid, myId, true) } }
+        return START_STICKY
+    }
+
+    private fun deviceName(): String =
+        devices.firstOrNull { it.id == myId }?.name ?: Utils.deviceName()
+
+    private fun startForegroundCompat(type: Int) {
+        val notif = Notifier.serviceNotification(this, "Watching your home")
+        if (Build.VERSION.SDK_INT >= 29) startForeground(1001, notif, type)
+        else startForeground(1001, notif)
+    }
+
+    private suspend fun startCamera() {
+        try {
+            if (Build.VERSION.SDK_INT >= 29) {
+                startForeground(1001, Notifier.serviceNotification(this, "Camera watching for motion"),
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE or ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+            }
+            camera?.start(settings.camera)
+            cameraStarted = true
+        } catch (e: Exception) {
+            Notifier.showSimple(this, Notifier.CH_GENERAL, "Camera paused",
+                "Open StayLinked Main once to resume the camera (Android background restriction).")
+        }
+    }
+
+    private fun stopCamera() {
+        camera?.stop()
+        cameraStarted = false
+        startForegroundCompat(ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE or ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+    }
+
+    private fun onSettings(s: SettingsDoc) {
+        val camChanged = s.camera != settings.camera
+        settings = s
+        if (camChanged) camera?.applyPrefs(s.camera)
+    }
+
+    private fun onDeparture(deviceKey: String) {
+        val now = System.currentTimeMillis()
+        if (now - lastDepartureMs < 60_000) return
+        lastDepartureMs = now
+        scope.launch {
+            val tips = if (settings.weather.enabled) {
+                val w = WeatherClient.fetch(settings.weather)
+                if (w != null) WeatherAdvisor.tips(w, settings.weather.rules) else emptyList()
+            } else emptyList()
+            val active = reminders.filter { it.enabled }
+            if (active.isEmpty()) {
+                runCatching {
+                    Repo.addEvent(uid, EventDoc(type = "departure", deviceId = myId, deviceName = deviceName(),
+                        data = mapOf("title" to "You're heading out", "items" to "", "snooze" to "0",
+                            "tips" to tips.joinToString("\n"))))
+                }
+            } else active.forEach { r ->
+                runCatching {
+                    Repo.addEvent(uid, EventDoc(type = "departure", deviceId = myId, deviceName = deviceName(),
+                        data = mapOf(
+                            "title" to r.title.ifBlank { "Did you take everything?" },
+                            "items" to r.items.joinToString("|"),
+                            "snooze" to r.snoozeMinutes.toString(),
+                            "tips" to if (r.weatherTips) tips.joinToString("\n") else ""
+                        )))
+                }
+            }
+        }
+    }
+
+    private fun handleCommand(cmd: CommandEvent) {
+        scope.launch {
+            val result = try {
+                when (cmd.type) {
+                    "camera_on" -> { Repo.updateDevice(uid, myId, mapOf("cameraEnabled" to true)); "ok" }
+                    "camera_off" -> { Repo.updateDevice(uid, myId, mapOf("cameraEnabled" to false)); "ok" }
+                    "flash_on" -> { camera?.setTorch(true); "ok" }
+                    "flash_off" -> { camera?.setTorch(false); "ok" }
+                    "alarm_on" -> { alarm?.start(); "ok" }
+                    "alarm_off" -> { alarm?.stop(); "ok" }
+                    "clip_now" -> { camera?.startClip(settings.camera.clipSeconds); "ok" }
+                    "wol" -> {
+                        val t = settings.wolTargets.firstOrNull { it.id == cmd.payload["targetId"] }
+                            ?: WolTarget(mac = cmd.payload["mac"] ?: "", ip = cmd.payload["ip"] ?: "255.255.255.255",
+                                port = cmd.payload["port"]?.toIntOrNull() ?: 9)
+                        if (WolSender.wake(t)) "sent" else "failed"
+                    }
+                    "ping" -> "battery=${Utils.batteryPct(this@HubService)} net=${Utils.networkClass(this@HubService)}"
+                    else -> "ignored"
+                }
+            } catch (e: Exception) { "error: ${e.message}" }
+            runCatching { Repo.completeCommand(uid, cmd.id, result) }
+        }
+    }
+
+    override fun onDestroy() {
+        scope.launch { runCatching { Repo.setOnline(uid, myId, false) } }
+        heartbeat?.cancel()
+        scanner?.stop()
+        rtcHub?.closeAll()
+        camera?.stop()
+        alarm?.stop()
+        runCatching { wakeLock?.release() }
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    companion object {
+        const val ACTION_STOP = "stop"
+        fun start(ctx: Context) {
+            val i = Intent(ctx, HubService::class.java)
+            androidx.core.content.ContextCompat.startForegroundService(ctx, i)
+        }
+        fun stop(ctx: Context) {
+            ctx.startService(Intent(ctx, HubService::class.java).setAction(ACTION_STOP))
+        }
+    }
+}
+
+/** Live RSSI readings for the calibration UI. */
+object RssiBus {
+    private val listeners = mutableSetOf<(String, Int, Double) -> Unit>()
+    @Volatile var lastKey: String = ""
+    @Volatile var lastRssi: Int = 0
+    @Volatile var lastSmoothed: Double = 0.0
+
+    fun publish(key: String, rssi: Int, smoothed: Double) {
+        lastKey = key; lastRssi = rssi; lastSmoothed = smoothed
+        listeners.toList().forEach { it(key, rssi, smoothed) }
+    }
+    fun add(l: (String, Int, Double) -> Unit) { listeners.add(l) }
+    fun remove(l: (String, Int, Double) -> Unit) { listeners.remove(l) }
+}
