@@ -93,15 +93,19 @@ downloads with a progress bar and opens the system installer.
 ## 🛠 Setup
 
 ### 1. Firebase (one time)
-1. Create a project at [console.firebase.google.com](https://console.firebase.google.com) (Spark/free plan works; Cloud Storage may ask for the Blaze plan on new projects — it still has a free allowance).
+1. Create a project at [console.firebase.google.com](https://console.firebase.google.com) — the free **Spark** plan is enough (no card needed).
 2. Add **two Android apps**: `com.shishir.staylinked.main` and `com.shishir.staylinked.companion`.
 3. Enable **Authentication → Google** and **Email/Password**.
-4. Create **Firestore** and **Storage** (Storage → Get started → production mode; projects created before Oct 2024 can stay on the free Spark plan), then deploy the rules from this repo:
+4. Create **Firestore** (production mode), then deploy the rules from this repo:
    ```bash
-   firebase deploy --only firestore,storage
+   firebase deploy --only firestore
    ```
-5. For belt-and-braces 3-day clip deletion, add a bucket lifecycle rule (Delete, age = 3 days) in Google Cloud Console → Storage → your bucket → Lifecycle. The apps also run a cleanup worker that deletes expired clips, so deletion works even without the lifecycle rule. (Firestore TTL on `clips.expiresAt` is optional and requires the Blaze plan.)
-6. Download `google-services.json` into `app/` (it must contain both package names).
+5. Download `google-services.json` into `app/` (it must contain both package names).
+
+> **Why no Cloud Storage?** Firebase Cloud Storage requires the paid Blaze plan (card) for new
+> buckets. StayLinked therefore stores motion clips as chunks in **Firestore** — still 100% Firebase,
+> fully free. Clips auto-delete after 3 days (cleanup worker) and an 800 MB quota guard drops the
+> oldest clips first so you never exceed the free 1 GiB.
 
 ### 2. Phones
 1. Install **StayLinked Main** on the spare phone, **StayLinked** on your phone.
@@ -126,7 +130,7 @@ cd StayLinked
 ```
 
 Release signing uses `keystore.properties` (not committed). Tech: Kotlin 2.0, Jetpack Compose
-(Material 3), CameraX, WebRTC, Firebase Auth/Firestore/Storage/FCM, WorkManager, Media3.
+(Material 3), CameraX, WebRTC, Firebase Auth/Firestore/FCM, WorkManager, Media3.
 
 ```
 app/src/main/java/com/shishir/staylinked/

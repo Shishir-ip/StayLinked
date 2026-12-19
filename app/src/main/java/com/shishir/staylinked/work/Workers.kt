@@ -17,6 +17,9 @@ class CleanupWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ct
         // Delete expired clips (Storage + metadata). Firestore TTL also removes docs server-side.
         val expired = runCatching { Repo.expiredClips(uid) }.getOrDefault(emptyList())
         expired.forEach { runCatching { Repo.deleteClip(uid, it) } }
+        val all = runCatching { Repo.clips(uid).get().await() }.getOrNull()
+            ?.documents?.mapNotNull { it.toObject(com.shishir.staylinked.data.model.ClipMeta::class.java) } ?: emptyList()
+        runCatching { com.shishir.staylinked.data.ClipStore.enforceQuota(uid, all) }
         if (StayLinkedApp.isHub) {
             val myId = Utils.deviceId(applicationContext)
             val me = runCatching { Repo.devices(uid).document(myId).get().await() }

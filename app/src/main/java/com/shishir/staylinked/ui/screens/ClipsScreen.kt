@@ -18,7 +18,6 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.media3.common.MediaItem
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
-import com.google.firebase.storage.FirebaseStorage
 import com.shishir.staylinked.core.Utils
 import com.shishir.staylinked.data.Repo
 import com.shishir.staylinked.data.model.ClipMeta
@@ -48,15 +47,7 @@ fun ClipsScreen(vm: AppViewModel) {
                 downloading = c.id
                 scope.launch {
                     try {
-                        val file = File(ctx.cacheDir, "play_${c.id}.mp4")
-                        if (!file.exists() || file.length() != c.sizeBytes) {
-                            val task = FirebaseStorage.getInstance().reference.child(c.path).getFile(file)
-                            task.addOnProgressListener { snap ->
-                                if (snap.totalByteCount > 0)
-                                    progress = snap.bytesTransferred.toFloat() / snap.totalByteCount
-                            }
-                            task.await()
-                        }
+                        val file = com.shishir.staylinked.data.ClipStore.download(ctx, vm.user.value?.uid ?: return@launch, c) { p -> progress = p }
                         playing = c
                     } catch (e: Exception) {
                         vm.toast("Could not load clip: ${e.message}")

@@ -155,8 +155,7 @@ object Repo {
             .documents.mapNotNull { it.toObject(ClipMeta::class.java) }
 
     suspend fun deleteClip(uid: String, c: ClipMeta) {
-        runCatching { com.google.firebase.storage.FirebaseStorage.getInstance().reference.child(c.path).delete().await() }
-        clips(uid).document(c.id).delete().await()
+        ClipStore.delete(uid, c)
     }
 
     // ---------- live sessions ----------
