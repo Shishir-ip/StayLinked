@@ -7,6 +7,7 @@ import com.shishir.staylinked.data.model.IceCandidateDoc
 import com.shishir.staylinked.data.model.SessionDoc
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import org.webrtc.*
@@ -22,10 +23,12 @@ class RtcCompanion(
     private var pc: PeerConnection? = null
     private var sessionId: String? = null
     private var jobs: Job? = null
+    private var timeoutJob: Job? = null
     private var audioSource: AudioSource? = null
     private var audioTrack: AudioTrack? = null
     private val seen = mutableSetOf<String>()
     private var answerSet = false
+    private var live = false
     private val pendingRemote = mutableListOf<IceCandidate>()
 
     var onRemoteVideo: ((VideoTrack) -> Unit)? = null
@@ -36,6 +39,7 @@ class RtcCompanion(
         val id = Utils.newId()
         sessionId = id
         answerSet = false
+        live = false
         seen.clear()
         pendingRemote.clear()
         onState?.invoke("connecting")
@@ -44,9 +48,16 @@ class RtcCompanion(
             override fun onSignalingChange(p0: PeerConnection.SignalingState?) {}
             override fun onIceConnectionChange(state: PeerConnection.IceConnectionState?) {
                 when (state) {
-                    PeerConnection.IceConnectionState.CONNECTED, PeerConnection.IceConnectionState.COMPLETED ->
+                    PeerConnection.IceConnectionState.CONNECTED, PeerConnection.IceConnectionState.COMPLETED -> {
+                        live = true
+                        timeoutJob?.cancel()
                         onState?.invoke("live")
-                    PeerConnection.IceConnectionState.FAILED -> onState?.invoke("failed")
+                    }
+                    PeerConnection.IceConnectionState.FAILED -> {
+                        onState?.invoke("failed")
+                        stop()
+                        onState?.invoke("failed")
+                    }
                     PeerConnection.IceConnectionState.DISCONNECTED -> onState?.invoke("connecting")
                     else -> {}
                 }
@@ -74,44 +85,55 @@ class RtcCompanion(
         }) ?: run { onState?.invoke("failed"); return }
         pc = conn
 
-        conn.addTransceiver(
-            MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO,
-            RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.RECV_ONLY)
-        )
-        if (micGranted) {
-            audioSource = factory.createAudioSource(MediaConstraints())
-            audioTrack = factory.createAudioTrack("companion-mic", audioSource).apply { setEnabled(false) }
+        RtcCore.onRtc {
             conn.addTransceiver(
-                audioTrack,
-                RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.SEND_ONLY)
+                MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO,
+                RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.RECV_ONLY)
             )
-        }
+            if (micGranted) {
+                audioSource = factory.createAudioSource(MediaConstraints())
+                audioTrack = factory.createAudioTrack("companion-mic", audioSource).apply { setEnabled(false) }
+                conn.addTransceiver(
+                    audioTrack,
+                    RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.SEND_ONLY)
+                )
+            }
 
-        conn.createOffer(object : SdpObserver {
-            override fun onCreateSuccess(offer: SessionDescription?) {
-                offer ?: return
-                conn.setLocalDescription(object : SdpObserver {
-                    override fun onCreateSuccess(p0: SessionDescription?) {}
-                    override fun onSetSuccess() {
-                        scope.launch {
-                            runCatching {
-                                Repo.createSession(uid, SessionDoc(
-                                    id = id, hubId = hubId, companionId = myId,
-                                    status = "offering",
-                                    offerType = offer.type.canonicalForm(), offerSdp = offer.description,
-                                    quality = quality, aspect = aspect, talk = micGranted
-                                ))
+            conn.createOffer(object : SdpObserver {
+                override fun onCreateSuccess(offer: SessionDescription?) {
+                    offer ?: return
+                    conn.setLocalDescription(object : SdpObserver {
+                        override fun onCreateSuccess(p0: SessionDescription?) {}
+                        override fun onSetSuccess() {
+                            scope.launch {
+                                runCatching {
+                                    Repo.createSession(uid, SessionDoc(
+                                        id = id, hubId = hubId, companionId = myId,
+                                        status = "offering",
+                                        offerType = offer.type.canonicalForm(), offerSdp = offer.description,
+                                        quality = quality, aspect = aspect, talk = micGranted
+                                    ))
+                                }
                             }
                         }
-                    }
-                    override fun onCreateFailure(p0: String?) {}
-                    override fun onSetFailure(p0: String?) {}
-                }, offer)
+                        override fun onCreateFailure(p0: String?) {}
+                        override fun onSetFailure(p0: String?) {}
+                    }, offer)
+                }
+                override fun onSetSuccess() {}
+                override fun onCreateFailure(p0: String?) { onState?.invoke("failed") }
+                override fun onSetFailure(p0: String?) {}
+            }, MediaConstraints())
+        }
+
+        // Don't hang on "Connecting…" forever if the home phone never answers.
+        timeoutJob = scope.launch {
+            delay(40_000)
+            if (!live && pc != null) {
+                stop()
+                onState?.invoke("failed")
             }
-            override fun onSetSuccess() {}
-            override fun onCreateFailure(p0: String?) { onState?.invoke("failed") }
-            override fun onSetFailure(p0: String?) {}
-        }, MediaConstraints())
+        }
 
         jobs = scope.launch {
             launch {
@@ -120,15 +142,17 @@ class RtcCompanion(
                     if (doc.status == "ended") { stop(); return@collectLatest }
                     if (!answerSet && doc.answerSdp.isNotBlank()) {
                         answerSet = true
-                        conn.setRemoteDescription(object : SdpObserver {
-                            override fun onCreateSuccess(p0: SessionDescription?) {}
-                            override fun onSetSuccess() {
-                                pendingRemote.forEach { conn.addIceCandidate(it) }
-                                pendingRemote.clear()
-                            }
-                            override fun onCreateFailure(p0: String?) {}
-                            override fun onSetFailure(p0: String?) {}
-                        }, SessionDescription(SessionDescription.Type.ANSWER, doc.answerSdp))
+                        RtcCore.onRtc {
+                            conn.setRemoteDescription(object : SdpObserver {
+                                override fun onCreateSuccess(p0: SessionDescription?) {}
+                                override fun onSetSuccess() {
+                                    pendingRemote.forEach { conn.addIceCandidate(it) }
+                                    pendingRemote.clear()
+                                }
+                                override fun onCreateFailure(p0: String?) {}
+                                override fun onSetFailure(p0: String?) {}
+                            }, SessionDescription(SessionDescription.Type.ANSWER, doc.answerSdp))
+                        }
                     }
                 }
             }
@@ -137,14 +161,16 @@ class RtcCompanion(
                     for (c in list) {
                         if (!seen.add(c.candidate)) continue
                         val ice = IceCandidate(c.sdpMid, c.sdpMLineIndex, c.candidate)
-                        if (answerSet) conn.addIceCandidate(ice) else pendingRemote.add(ice)
+                        RtcCore.onRtc {
+                            if (answerSet) conn.addIceCandidate(ice) else pendingRemote.add(ice)
+                        }
                     }
                 }
             }
         }
     }
 
-    fun setTalk(on: Boolean) { audioTrack?.setEnabled(on) }
+    fun setTalk(on: Boolean) { RtcCore.onRtc { audioTrack?.setEnabled(on) } }
     fun talkEnabled(): Boolean = audioTrack?.enabled() ?: false
 
     fun setQuality(q: String) {
@@ -155,12 +181,16 @@ class RtcCompanion(
     fun stop() {
         val id = sessionId
         jobs?.cancel(); jobs = null
-        runCatching { pc?.close() }
-        pc = null
-        runCatching { audioTrack?.dispose() }
-        runCatching { audioSource?.dispose() }
-        audioTrack = null; audioSource = null
+        timeoutJob?.cancel(); timeoutJob = null
+        val conn = pc
+        val at = audioTrack; val asrc = audioSource
+        pc = null; audioTrack = null; audioSource = null
         sessionId = null
+        RtcCore.onRtc {
+            runCatching { conn?.close() }
+            runCatching { at?.dispose() }
+            runCatching { asrc?.dispose() }
+        }
         if (id != null) scope.launch { runCatching { Repo.endSession(uid, id) } }
         onState?.invoke("ended")
     }

@@ -146,10 +146,9 @@ app/src/main/java/com/shishir/staylinked/
 └── work/        Clip cleanup & update workers
 ```
 
-## 🛡 Admin dashboard
+## 🛡 Owner controls
 
-A separate **private** companion web app — [`staylinked-admin`](https://github.com/Shishir-ip/staylinked-admin) —
-deployed on Vercel. Sign in with the same Google account that owns the Firebase project to:
+The project owner has a private management dashboard (not part of this public repo) to:
 
 - See all users & devices, usage and storage consumption (free-tier friendly)
 - **Broadcast notifications** to every user (FCM topic) or a single user

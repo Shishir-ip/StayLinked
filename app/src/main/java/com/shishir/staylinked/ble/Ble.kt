@@ -54,8 +54,10 @@ class CompanionAdvertiser(private val ctx: Context) {
 }
 
 /**
- * Hub side: scan for the user's companion(s), smooth RSSI and
- * decide present / away with hysteresis + grace period.
+ * Hub side: smooth RSSI and decide present / away with hysteresis + grace period.
+ * Two sources:
+ *  - companion advertisements (StayLinked service UUID + uid hash), or
+ *  - any specific BLE device tracked by its MAC address.
  */
 class HubScanner(private val ctx: Context) {
     interface Listener {
@@ -76,28 +78,37 @@ class HubScanner(private val ctx: Context) {
     private val aboveSince = HashMap<String, Long>()
     private val away = HashMap<String, Boolean>()
     private var uidHash: ByteArray = ByteArray(0)
+    private var targetAddress: String? = null
     private val handler = android.os.Handler(android.os.Looper.getMainLooper())
     private var ticking = false
 
     @SuppressLint("MissingPermission")
-    fun start(uid: String) {
+    fun start(uid: String, targetAddress: String? = null) {
+        this.targetAddress = targetAddress?.uppercase()
         uidHash = Utils.uidHash(uid)
         val bm = ctx.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
         val adapter = bm.adapter ?: return
         if (!adapter.isEnabled) return
         scanner = adapter.bluetoothLeScanner ?: return
-        val filters = listOf(
-            ScanFilter.Builder().setServiceUuid(Ble.PARCEL).build()
-        )
+        val filters = if (this.targetAddress != null) {
+            // Hardware address filter keeps working with the screen off.
+            listOf(ScanFilter.Builder().setDeviceAddress(this.targetAddress).build())
+        } else {
+            listOf(ScanFilter.Builder().setServiceUuid(Ble.PARCEL).build())
+        }
         val settings = ScanSettings.Builder()
             .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
             .setReportDelay(0)
             .build()
         callback = object : ScanCallback() {
             override fun onScanResult(callbackType: Int, result: ScanResult) {
-                val data = result.scanRecord?.getServiceData(Ble.PARCEL) ?: return
-                if (!data.copyOfRange(0, minOf(8, data.size)).contentEquals(uidHash)) return
                 val key = result.device.address
+                if (targetAddress != null) {
+                    if (!key.equals(targetAddress, ignoreCase = true)) return
+                } else {
+                    val data = result.scanRecord?.getServiceData(Ble.PARCEL) ?: return
+                    if (!data.copyOfRange(0, minOf(8, data.size)).contentEquals(uidHash)) return
+                }
                 val now = System.currentTimeMillis()
                 lastSeen[key] = now
                 val prev = ema[key]
@@ -156,10 +167,78 @@ class HubScanner(private val ctx: Context) {
         runCatching { callback?.let { scanner?.stopScan(it) } }
         callback = null
         ticking = false
+        targetAddress = null
         handler.removeCallbacksAndMessages(null)
         ema.clear(); lastSeen.clear(); belowSince.clear(); aboveSince.clear(); away.clear()
     }
 
     fun isAway(key: String): Boolean = away[key] ?: false
     fun currentRssi(key: String): Double? = ema[key]
+}
+
+/** A nearby BLE device found during setup scanning. */
+data class DiscoveredDevice(
+    val name: String,
+    val address: String,
+    val rssi: Int,
+    val bonded: Boolean = false
+)
+
+/**
+ * Short unfiltered scan used by the Presence setup screen to list nearby
+ * BLE devices so the user can pick which one to track.
+ */
+class DeviceDiscovery(private val ctx: Context) {
+    private var scanner: BluetoothLeScanner? = null
+    private var callback: ScanCallback? = null
+    private val found = LinkedHashMap<String, DiscoveredDevice>()
+    private val handler = android.os.Handler(android.os.Looper.getMainLooper())
+    var onUpdate: ((List<DiscoveredDevice>) -> Unit)? = null
+
+    @SuppressLint("MissingPermission")
+    fun start(durationMs: Long = 12_000L) {
+        stop()
+        val bm = ctx.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
+        val adapter = bm.adapter ?: return
+        if (!adapter.isEnabled) return
+        // Already-paired devices are useful candidates too.
+        runCatching {
+            adapter.bondedDevices?.forEach { d ->
+                found[d.address] = DiscoveredDevice(d.name ?: "Paired device", d.address, 0, bonded = true)
+            }
+        }
+        emit()
+        scanner = adapter.bluetoothLeScanner ?: return
+        val settings = ScanSettings.Builder()
+            .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
+            .setReportDelay(0)
+            .build()
+        callback = object : ScanCallback() {
+            override fun onScanResult(callbackType: Int, result: ScanResult) {
+                val addr = result.device.address
+                val name = runCatching { result.scanRecord?.deviceName ?: result.device.name }.getOrNull()
+                val prev = found[addr]
+                found[addr] = DiscoveredDevice(
+                    name = name ?: prev?.name ?: "Unknown device",
+                    address = addr,
+                    rssi = result.rssi,
+                    bonded = prev?.bonded ?: false
+                )
+                emit()
+            }
+        }
+        runCatching { scanner?.startScan(emptyList(), settings, callback) }
+        handler.postDelayed({ stop() }, durationMs)
+    }
+
+    private fun emit() {
+        onUpdate?.invoke(found.values.sortedByDescending { it.rssi })
+    }
+
+    @SuppressLint("MissingPermission")
+    fun stop() {
+        handler.removeCallbacksAndMessages(null)
+        runCatching { callback?.let { scanner?.stopScan(it) } }
+        callback = null
+    }
 }

@@ -22,10 +22,12 @@ fun HubHomeScreen(vm: AppViewModel, nav: NavController) {
     val devices by vm.devices.collectAsState()
     val clips by vm.clips.collectAsState()
     val reminders by vm.reminders.collectAsState()
+    val settings by vm.settings.collectAsState()
     val myId = remember { Utils.deviceId(vm.getApplication()) }
     val me = devices.firstOrNull { it.id == myId }
     val companions = devices.filter { it.role == "companion" }
     val onlineCompanions = companions.filter { it.online }
+    val presence = settings.presence
 
     var rssi by remember { mutableStateOf(RssiBus.lastSmoothed) }
     var rssiKey by remember { mutableStateOf(RssiBus.lastKey) }
@@ -44,7 +46,7 @@ fun HubHomeScreen(vm: AppViewModel, nav: NavController) {
         title = "StayLinked Host",
         subtitle = "This phone stays home and keeps watch."
     ) {
-        SlCard(Modifier.fillMaxWidth()) {
+        SlCard(Modifier.fillMaxWidth(), onClick = { nav.navigate("presence") }) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 StatusDot(onlineCompanions.isNotEmpty())
                 Spacer(Modifier.width(10.dp))
@@ -73,9 +75,19 @@ fun HubHomeScreen(vm: AppViewModel, nav: NavController) {
                     color = if (frac > 0.4f) LiveGreen else WarnAmber,
                     trackColor = MaterialTheme.colorScheme.surfaceContainerHigh
                 )
-                Spacer(Modifier.height(6.dp))
-                Text("Stronger signal = closer. Set the leaving threshold in Checklist.",
-                    style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Spacer(Modifier.height(10.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Rounded.Tune, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    "Tracking: " + (if (presence.source == "device" && presence.deviceAddress.isNotBlank())
+                        presence.deviceName.ifBlank { presence.deviceAddress } else "your companion phone(s)") +
+                        " · leaves below ${presence.threshold} dBm",
+                    style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f)
+                )
+                Icon(Icons.Rounded.ChevronRight, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
 
@@ -108,6 +120,9 @@ fun HubHomeScreen(vm: AppViewModel, nav: NavController) {
             QuickActionCard(Icons.Rounded.WbSunny, "Weather tips", "Personalized", Modifier.weight(1f)) { nav.navigate("weather") }
             QuickActionCard(Icons.AutoMirrored.Rounded.ListAlt, "Checklist", "${reminders.count { it.enabled }} active", Modifier.weight(1f)) { nav.navigate("reminders") }
         }
+        Spacer(Modifier.height(12.dp))
+        QuickActionCard(Icons.Rounded.BluetoothSearching, "Presence device & dBm range",
+            "Pick the Bluetooth device to track and set its leaving threshold", Modifier.fillMaxWidth()) { nav.navigate("presence") }
 
         Spacer(Modifier.height(16.dp))
         SectionHeader("Today")

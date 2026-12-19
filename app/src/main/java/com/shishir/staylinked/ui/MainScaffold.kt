@@ -145,6 +145,7 @@ fun MainScaffold(vm: AppViewModel) {
                 composable("reminders") { RemindersScreen(vm) }
                 composable("clips") { ClipsScreen(vm) }
                 composable("live") { LiveScreen(vm, nav) }
+                composable("presence") { PresenceScreen(vm, nav) }
                 composable("wol") { WolScreen(vm, nav) }
                 composable("weather") { WeatherScreen(vm, nav) }
                 composable("settings") { SettingsScreen(vm, nav) }

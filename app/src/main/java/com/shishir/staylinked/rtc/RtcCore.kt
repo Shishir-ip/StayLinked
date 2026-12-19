@@ -8,6 +8,20 @@ object RtcCore {
     private var initialized = false
     val eglBase: EglBase by lazy { EglBase.create() }
 
+    /**
+     * All PeerConnection operations MUST run on one consistent thread.
+     * Calling them from a coroutine thread pool races WebRTC's internal
+     * signaling state and silently breaks ICE gathering (answer sent, but
+     * no candidates). This dedicated thread is used by both hub & companion.
+     */
+    private val rtcThread = android.os.HandlerThread("staylinked-rtc").apply { start() }
+    private val rtcHandler = android.os.Handler(rtcThread.looper)
+
+    fun onRtc(block: () -> Unit) {
+        if (android.os.Looper.myLooper() == rtcThread.looper) block()
+        else rtcHandler.post(block)
+    }
+
     fun factory(ctx: Context): PeerConnectionFactory {
         if (!initialized) {
             PeerConnectionFactory.initialize(

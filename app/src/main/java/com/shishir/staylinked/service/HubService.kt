@@ -41,6 +41,10 @@ class HubService : LifecycleService() {
     private var lastDepartureMs = 0L
     private var lastMotionNotifyMs = 0L
     private var cameraStarted = false
+    private var cameraStarting = false
+    private var watchEnabled = false
+    private var liveSessions = 0
+    private var scannerMode = ""
     private val startedAt = Date()
 
     override fun onBind(intent: Intent): IBinder? {
@@ -81,7 +85,9 @@ class HubService : LifecycleService() {
             }
         }
         alarm = AlarmPlayer(this)
-        rtcHub = RtcHub(this, uid, myId, scope, camera!!)
+        rtcHub = RtcHub(this, uid, myId, scope, camera!!,
+            onLiveStart = { scope.launch { onLiveSessionStart() } },
+            onLiveEnd = { scope.launch { onLiveSessionEnd() } })
         scanner = HubScanner(this).also { s ->
             s.listener = object : HubScanner.Listener {
                 override fun onRssi(deviceKey: String, rssi: Int, smoothed: Double) {
@@ -96,24 +102,15 @@ class HubService : LifecycleService() {
                     }
                 }
             }
-            s.start(uid)
         }
 
         scope.launch { Repo.settingsFlow(uid).collectLatest { s -> onSettings(s) } }
-        scope.launch { Repo.remindersFlow(uid).collectLatest { r ->
-            reminders = r
-            r.firstOrNull { it.enabled }?.let {
-                scanner?.threshold = it.rssiThreshold
-                scanner?.graceSeconds = it.graceSeconds
-            }
-        } }
+        scope.launch { Repo.remindersFlow(uid).collectLatest { r -> reminders = r } }
         scope.launch { Repo.devicesFlow(uid).collectLatest { list ->
             devices = list
             val me = list.firstOrNull { it.id == myId }
-            if (me != null) {
-                if (me.cameraEnabled && !cameraStarted) startCamera()
-                else if (!me.cameraEnabled && cameraStarted) stopCamera()
-            }
+            watchEnabled = me?.cameraEnabled == true
+            reconcileCamera()
         } }
         scope.launch { Repo.commandsFlow(uid, myId, startedAt).collectLatest { cmds -> cmds.forEach { handleCommand(it) } } }
         scope.launch { Repo.incomingSessionsFlow(uid, myId).collectLatest { sessions ->
@@ -160,10 +157,56 @@ class HubService : LifecycleService() {
         startForegroundCompat(ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE or ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
     }
 
+    /** Camera runs when motion-watch is on OR a live view session is active. */
+    @Synchronized
+    private fun reconcileCamera() {
+        val want = watchEnabled || liveSessions > 0
+        if (want && !cameraStarted && !cameraStarting) {
+            cameraStarting = true
+            scope.launch {
+                try { startCamera() } finally { cameraStarting = false }
+            }
+        } else if (!want && cameraStarted) {
+            stopCamera()
+        }
+    }
+
+    @Synchronized
+    private fun onLiveSessionStart() {
+        liveSessions++
+        reconcileCamera()
+    }
+
+    @Synchronized
+    private fun onLiveSessionEnd() {
+        if (liveSessions > 0) liveSessions--
+        reconcileCamera()
+    }
+
     private fun onSettings(s: SettingsDoc) {
         val camChanged = s.camera != settings.camera
         settings = s
         if (camChanged) camera?.applyPrefs(s.camera)
+        applyPresence(s.presence)
+    }
+
+    /** Configure the BLE scanner from the Presence setup (companion phones or a specific device). */
+    private fun applyPresence(p: PresencePrefs) {
+        val s = scanner ?: return
+        s.threshold = p.threshold
+        s.graceSeconds = p.graceSeconds
+        val mode = when {
+            !p.enabled -> ""
+            p.source == "device" && p.deviceAddress.isNotBlank() -> "device:${p.deviceAddress.uppercase()}"
+            else -> "companion"
+        }
+        if (mode == scannerMode) return
+        scannerMode = mode
+        s.stop()
+        when {
+            mode == "companion" -> s.start(uid, null)
+            mode.startsWith("device:") -> s.start(uid, mode.removePrefix("device:"))
+        }
     }
 
     private fun onDeparture(deviceKey: String) {

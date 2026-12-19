@@ -117,11 +117,21 @@ data class WeatherPrefs(
     )
 )
 
+data class PresencePrefs(
+    val enabled: Boolean = true,
+    val source: String = "companion",   // companion = your phone(s) running StayLinked; device = any BLE device by address
+    val deviceAddress: String = "",
+    val deviceName: String = "",
+    val threshold: Int = -85,           // dBm; below this = leaving
+    val graceSeconds: Int = 20
+)
+
 data class SettingsDoc(
     val theme: String = "system",     // system | light | dark
     val camera: CameraPrefs = CameraPrefs(),
     val weather: WeatherPrefs = WeatherPrefs(),
     val wolTargets: List<WolTarget> = emptyList(),
+    val presence: PresencePrefs = PresencePrefs(),
     val autoUpdateCheck: Boolean = true,
     val notifyClips: Boolean = true,
     val notifyMotion: Boolean = true,
