@@ -74,6 +74,7 @@ fun RemindersScreen(vm: AppViewModel) {
 
 @Composable
 private fun ReminderEditor(vm: AppViewModel, initial: Reminder, onDismiss: () -> Unit) {
+    val isHub by vm.isHub.collectAsState()
     var title by remember { mutableStateOf(initial.title) }
     var items by remember { mutableStateOf(initial.items.joinToString(", ")) }
     var enabled by remember { mutableStateOf(initial.enabled) }
@@ -106,7 +107,7 @@ private fun ReminderEditor(vm: AppViewModel, initial: Reminder, onDismiss: () ->
                 SlSwitchRow("Add weather tips", "Umbrella, water, jacket…", weatherTips, { weatherTips = it })
                 Spacer(Modifier.height(8.dp))
                 Text("Leaving threshold: ${threshold.toInt()} dBm", style = MaterialTheme.typography.titleMedium)
-                if (vm.isHub && liveRssi != 0.0) {
+                if (isHub && liveRssi != 0.0) {
                     Text("Live signal right now: ${liveRssi.toInt()} dBm", style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.secondary)
                 }

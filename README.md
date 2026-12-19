@@ -24,9 +24,10 @@ your phone gets reminded, alerted and in control.
 
 ## What is StayLinked?
 
-You keep a **spare Android phone at home** running **StayLinked Main**. Your daily phone runs
-**StayLinked Companion**. Sign in with the **same account** on both and they link automatically
-through your own Firebase project.
+You install **one app — StayLinked — on both phones**. The spare phone that stays home runs in
+**Host mode**; the phone you carry runs in **Companion mode**. Sign in with the **same account** on
+both and they link automatically through your own Firebase project. Switch modes anytime in
+**Settings → Device mode**.
 
 When you walk out of the room, the home phone notices your Bluetooth signal fading and asks your
 phone: *"Did you take your wallet, keys, charger?"* — with a **Yes** button and an optional
@@ -35,14 +36,13 @@ your phone, and lets you see and control everything live.
 
 ## 📱 Download
 
-Grab the latest APKs from **[Releases](https://github.com/Shishir-ip/StayLinked/releases)**:
+Grab the latest APK from **[Releases](https://github.com/Shishir-ip/StayLinked/releases)**:
 
 | App | Install on | APK |
 |---|---|---|
-| **StayLinked Main** | The spare phone that stays home | `StayLinked-Main-vX.Y.Z.apk` |
-| **StayLinked** (Companion) | The phone you carry | `StayLinked-Companion-vX.Y.Z.apk` |
+| **StayLinked** | **Both phones** — pick Host or Companion mode at first launch | `StayLinked-vX.Y.Z.apk` |
 
-Both apps update themselves: **Settings → Check for updates** (or the automatic update prompt)
+The app updates itself: **Settings → Check for updates** (or the automatic update prompt)
 downloads with a progress bar and opens the system installer.
 
 ## ✨ Features
@@ -61,7 +61,7 @@ downloads with a progress bar and opens the system installer.
 - Aspect ratios: **16:9 · 9:16 · 1:1 · 4:3** · 30 fps · quality **Auto / 480p / 720p / 1080p** (never above Full HD)
 - Auto quality adapts to network conditions
 - Works with the **display off** (foreground service + wake lock), plus a black standby clock face
-- Clips live in your private Firebase Storage and **auto-delete after 3 days**
+- Clips live in your private Firebase cloud (Firestore) and **auto-delete after 3 days**
 
 ### 📡 Live view & remote control (your phone)
 - Real-time **WebRTC** feed from the home camera (Firestore signaling, STUN/TURN)
@@ -94,13 +94,13 @@ downloads with a progress bar and opens the system installer.
 
 ### 1. Firebase (one time)
 1. Create a project at [console.firebase.google.com](https://console.firebase.google.com) — the free **Spark** plan is enough (no card needed).
-2. Add **two Android apps**: `com.shishir.staylinked.main` and `com.shishir.staylinked.companion`.
+2. Add **one Android app**: `com.shishir.staylinked` (register your release SHA-1 for Google sign-in).
 3. Enable **Authentication → Google** and **Email/Password**.
 4. Create **Firestore** (production mode), then deploy the rules from this repo:
    ```bash
    firebase deploy --only firestore
    ```
-5. Download `google-services.json` into `app/` (it must contain both package names).
+5. Download `google-services.json` into `app/`.
 
 > **Why no Cloud Storage?** Firebase Cloud Storage requires the paid Blaze plan (card) for new
 > buckets. StayLinked therefore stores motion clips as chunks in **Firestore** — still 100% Firebase,
@@ -108,14 +108,14 @@ downloads with a progress bar and opens the system installer.
 > oldest clips first so you never exceed the free 1 GiB.
 
 ### 2. Phones
-1. Install **StayLinked Main** on the spare phone, **StayLinked** on your phone.
+1. Install **StayLinked** on both phones. On the spare phone choose **Host mode**, on your phone choose **Companion mode**.
 2. Sign in with the **same Google account** (or email account) on both.
 3. On the home phone: grant permissions, keep it charged and on Wi-Fi, enable **Camera watch**.
 4. On your phone: create a checklist, calibrate the dBm threshold while standing at your door.
 5. Optional: add your laptop in **Wake laptop** and follow the in-app guide; set your city in **Weather tips**.
 
 > The home phone keeps working with the screen off. For best reliability disable battery
-> optimization for StayLinked Main in Android settings.
+> optimization for StayLinked (Host mode) in Android settings.
 
 ## 🧱 Build from source
 
@@ -125,8 +125,7 @@ Requirements: JDK 17+ (Android Studio JBR works), Android SDK 35, `google-servic
 git clone https://github.com/Shishir-ip/StayLinked.git
 cd StayLinked
 # point local.properties at your SDK, set org.gradle.java.home if needed
-./gradlew assembleHubRelease        # StayLinked Main
-./gradlew assembleCompanionRelease  # StayLinked Companion
+./gradlew assembleRelease   # one APK, Host + Companion modes inside
 ```
 
 Release signing uses `keystore.properties` (not committed). Tech: Kotlin 2.0, Jetpack Compose

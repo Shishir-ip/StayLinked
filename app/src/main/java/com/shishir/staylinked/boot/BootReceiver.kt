@@ -13,6 +13,7 @@ class BootReceiver : BroadcastReceiver() {
         if (intent.action != Intent.ACTION_BOOT_COMPLETED &&
             intent.action != Intent.ACTION_MY_PACKAGE_REPLACED) return
         if (Repo.uid == null) return
+        if (StayLinkedApp.role.isEmpty()) return
         runCatching {
             if (StayLinkedApp.isHub) HubService.start(ctx) else CompanionService.start(ctx)
         }

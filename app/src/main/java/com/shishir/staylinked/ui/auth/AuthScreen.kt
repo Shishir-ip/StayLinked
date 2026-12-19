@@ -44,8 +44,7 @@ fun AuthScreen(vm: AppViewModel) {
             Text("StayLinked", style = MaterialTheme.typography.headlineLarge)
             Spacer(Modifier.height(6.dp))
             Text(
-                if (com.shishir.staylinked.StayLinkedApp.isHub) "The home phone that watches over things."
-                else "Never leave home without what matters.",
+                "Never leave home without what matters.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

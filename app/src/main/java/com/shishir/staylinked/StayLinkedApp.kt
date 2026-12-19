@@ -33,7 +33,8 @@ class StayLinkedApp : Application() {
     companion object {
         lateinit var instance: StayLinkedApp
             private set
-        val isHub: Boolean get() = BuildConfig.ROLE == "main"
+        val role: String get() = com.shishir.staylinked.core.DeviceRole.get(instance)
+        val isHub: Boolean get() = role == com.shishir.staylinked.core.DeviceRole.HOST
         fun ctx(): Context = instance.applicationContext
     }
 }

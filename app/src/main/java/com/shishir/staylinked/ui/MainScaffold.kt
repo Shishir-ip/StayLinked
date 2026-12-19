@@ -35,8 +35,9 @@ fun MainScaffold(vm: AppViewModel) {
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val wide = LocalConfiguration.current.screenWidthDp >= 640
+    val isHub by vm.isHub.collectAsState()
 
-    val tabs = if (vm.isHub) listOf(
+    val tabs = if (isHub) listOf(
         Tab("home", "Home", Icons.Rounded.Home),
         Tab("camera", "Camera", Icons.Rounded.Videocam),
         Tab("devices", "Devices", Icons.Rounded.Devices),
@@ -138,7 +139,7 @@ fun MainScaffold(vm: AppViewModel) {
                 popEnterTransition = { fadeIn(tween(220)) },
                 popExitTransition = { fadeOut(tween(160)) + slideOutHorizontally(tween(260)) { it / 12 } }
             ) {
-                composable("home") { if (vm.isHub) HubHomeScreen(vm, nav) else CompanionHomeScreen(vm, nav) }
+                composable("home") { if (isHub) HubHomeScreen(vm, nav) else CompanionHomeScreen(vm, nav) }
                 composable("camera") { CameraScreen(vm) }
                 composable("devices") { DevicesScreen(vm) }
                 composable("reminders") { RemindersScreen(vm) }

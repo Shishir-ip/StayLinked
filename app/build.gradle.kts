@@ -21,25 +21,10 @@ android {
         applicationId = "com.shishir.staylinked"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.0.1"
+        versionCode = 3
+        versionName = "1.1.0"
         vectorDrawables.useSupportLibrary = true
-    }
-
-    flavorDimensions += "role"
-    productFlavors {
-        create("hub") {
-            dimension = "role"
-            applicationId = "com.shishir.staylinked.main"
-            buildConfigField("String", "ROLE", "\"main\"")
-            resValue("string", "app_name", "StayLinked Main")
-        }
-        create("companion") {
-            dimension = "role"
-            applicationId = "com.shishir.staylinked.companion"
-            buildConfigField("String", "ROLE", "\"companion\"")
-            resValue("string", "app_name", "StayLinked")
-        }
+        resValue("string", "app_name", "StayLinked")
     }
 
     signingConfigs {

@@ -26,6 +26,8 @@ fun SettingsScreen(vm: AppViewModel, nav: NavController) {
     var deviceName by remember { mutableStateOf("") }
     var nameLoaded by remember { mutableStateOf(false) }
     var confirmSignOut by remember { mutableStateOf(false) }
+    var confirmSwitch by remember { mutableStateOf(false) }
+    val isHub by vm.isHub.collectAsState()
 
     LaunchedEffect(Unit) {
         deviceName = vm.prefs.deviceNameFlow.first().ifBlank { Utils.deviceName() }
@@ -59,6 +61,33 @@ fun SettingsScreen(vm: AppViewModel, nav: NavController) {
         }
 
         Spacer(Modifier.height(16.dp))
+        SectionHeader("Mode")
+        SlCard(Modifier.fillMaxWidth()) {
+            Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                Icon(
+                    if (isHub) Icons.Rounded.Home else Icons.Rounded.Smartphone, null,
+                    Modifier.size(28.dp)
+                )
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(if (isHub) "Host (home phone)" else "Companion (carried phone)",
+                        style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        if (isHub) "Watches for motion and detects when you leave"
+                        else "Reminders, live view and clips from home",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            SlOutlinedButton(
+                if (isHub) "Switch to Companion" else "Switch to Host",
+                { confirmSwitch = true }, Modifier.fillMaxWidth(), icon = Icons.Rounded.SwapHoriz
+            )
+        }
+
+        Spacer(Modifier.height(16.dp))
         SectionHeader("This device")
         SlCard(Modifier.fillMaxWidth()) {
             if (nameLoaded) {
@@ -72,7 +101,7 @@ fun SettingsScreen(vm: AppViewModel, nav: NavController) {
             Spacer(Modifier.height(8.dp))
             SlSwitchRow(
                 title = "Background service",
-                subtitle = if (vm.isHub) "Detection + camera while the app is closed" else "Presence broadcast + reminders",
+                subtitle = if (isHub) "Detection + camera while the app is closed" else "Presence broadcast + reminders",
                 checked = true,
                 onCheckedChange = { on ->
                     scope.launch {
@@ -135,6 +164,30 @@ fun SettingsScreen(vm: AppViewModel, nav: NavController) {
                 Icon(Icons.Rounded.ChevronRight, null)
             }
         }
+    }
+
+    if (confirmSwitch) {
+        AlertDialog(
+            onDismissRequest = { confirmSwitch = false },
+            title = { Text("Switch mode?") },
+            text = {
+                Text(
+                    if (isHub) "This phone will become your Companion: reminders, live view and clips. " +
+                        "The home watching features will stop on this phone."
+                    else "This phone will become the Host: it stays home, watches for motion and detects when you leave. " +
+                        "Keep it charged and on Wi-Fi."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmSwitch = false
+                    vm.setRole(if (isHub) com.shishir.staylinked.core.DeviceRole.COMPANION
+                        else com.shishir.staylinked.core.DeviceRole.HOST)
+                    vm.toast("Mode switched")
+                }) { Text("Switch") }
+            },
+            dismissButton = { TextButton(onClick = { confirmSwitch = false }) { Text("Cancel") } }
+        )
     }
 
     if (confirmSignOut) {

@@ -38,7 +38,7 @@ fun DevicesScreen(vm: AppViewModel) {
                             }
                         }
                         Text(
-                            "${if (d.role == "main") "Main (home)" else "Companion"} · ${d.model}" +
+                            "${if (d.role == "main") "Host (home)" else "Companion"} · ${d.model}" +
                                 (if (d.battery >= 0) " · ${d.battery}%" else "") +
                                 " · v${d.appVersion}",
                             style = MaterialTheme.typography.bodySmall,

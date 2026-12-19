@@ -41,7 +41,7 @@ fun HubHomeScreen(vm: AppViewModel, nav: NavController) {
     val totalBytes = clips.sumOf { it.sizeBytes }
 
     SlScreen(
-        title = "StayLinked Main",
+        title = "StayLinked Host",
         subtitle = "This phone stays home and keeps watch."
     ) {
         SlCard(Modifier.fillMaxWidth()) {

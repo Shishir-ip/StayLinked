@@ -150,7 +150,7 @@ class HubService : LifecycleService() {
             cameraStarted = true
         } catch (e: Exception) {
             Notifier.showSimple(this, Notifier.CH_GENERAL, "Camera paused",
-                "Open StayLinked Main once to resume the camera (Android background restriction).")
+                "Open StayLinked (Host mode) once to resume the camera (Android background restriction).")
         }
     }
 

@@ -95,7 +95,7 @@ fun WolScreen(vm: AppViewModel, nav: androidx.navigation.NavController) {
                     GuideStep("3", "Configure the network adapter (Windows)", "Device Manager → Network adapters → your Ethernet adapter → Properties:\n• Power Management tab: tick “Allow this device to wake the computer” and “Only allow a magic packet…”\n• Advanced tab: enable “Wake on Magic Packet” (and “Shutdown Wake-On-Lan” if present).")
                     GuideStep("4", "Disable Fast Startup", "Control Panel → Power Options → “Choose what the power buttons do” → “Change settings that are currently unavailable” → untick “Turn on fast startup”. Fast startup breaks WOL from a full shutdown.")
                     GuideStep("5", "Find the MAC address", "Run `ipconfig /all` in Command Prompt. Copy the “Physical Address” of the Ethernet adapter (looks like A1:B2:C3:D4:E5:F6). Enter it above.")
-                    GuideStep("6", "Same network", "The home phone (StayLinked Main) and the laptop must be on the same Wi-Fi/router. The default broadcast address 255.255.255.255 and port 9 work on most routers.")
+                    GuideStep("6", "Same network", "The home phone (StayLinked in Host mode) and the laptop must be on the same Wi-Fi/router. The default broadcast address 255.255.255.255 and port 9 work on most routers.")
                     GuideStep("7", "Test", "Shut the laptop down fully, wait 10 seconds, then tap “Wake up”. If it doesn't wake: check the adapter LEDs stay lit when off, re-check step 3–4, and try your router's subnet broadcast (e.g. 192.168.0.255).")
                 }
             }

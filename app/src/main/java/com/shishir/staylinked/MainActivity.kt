@@ -24,7 +24,12 @@ class MainActivity : ComponentActivity() {
             val settings by vm.settings.collectAsState()
             StayLinkedTheme(settings.theme) {
                 val user by vm.user.collectAsState()
-                if (user == null) AuthScreen(vm) else MainScaffold(vm)
+                val role by vm.role.collectAsState()
+                when {
+                    user == null -> AuthScreen(vm)
+                    role.isEmpty() -> com.shishir.staylinked.ui.ModeSelectScreen(vm)
+                    else -> MainScaffold(vm)
+                }
             }
         }
     }

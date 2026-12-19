@@ -8,7 +8,6 @@ import android.net.Uri
 import android.os.Environment
 import com.google.gson.JsonParser
 import com.shishir.staylinked.BuildConfig
-import com.shishir.staylinked.StayLinkedApp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -43,13 +42,13 @@ object UpdateChecker {
                 val tag = j.get("tag_name").asString
                 val remote = tag.trimStart('v', 'V')
                 if (!isNewer(remote, BuildConfig.VERSION_NAME)) return@withContext null
-                val want = if (StayLinkedApp.isHub) "Main" else "Companion"
                 val assets = j.getAsJsonArray("assets")
                 var assetUrl = ""; var assetName = ""; var size = 0L
                 for (a in assets) {
                     val o = a.asJsonObject
                     val name = o.get("name").asString
-                    if (name.endsWith(".apk") && name.contains(want, true)) {
+                    // Single-app build: pick the unified APK (skip legacy Main/Companion assets).
+                    if (name.endsWith(".apk") && !name.contains("Main", true) && !name.contains("Companion", true)) {
                         assetUrl = o.get("browser_download_url").asString
                         assetName = name
                         size = o.get("size").asLong

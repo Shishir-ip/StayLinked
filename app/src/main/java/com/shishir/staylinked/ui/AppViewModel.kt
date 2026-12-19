@@ -9,7 +9,6 @@ import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.messaging.FirebaseMessaging
 import com.shishir.staylinked.BuildConfig
-import com.shishir.staylinked.StayLinkedApp
 import com.shishir.staylinked.auth.AuthManager
 import com.shishir.staylinked.core.Utils
 import com.shishir.staylinked.data.LocalPrefs
@@ -28,7 +27,12 @@ import java.util.Date
 class AppViewModel(app: Application) : AndroidViewModel(app) {
     val auth = AuthManager(app)
     val prefs = LocalPrefs(app)
-    val isHub = StayLinkedApp.isHub
+
+    private val _role = MutableStateFlow(com.shishir.staylinked.core.DeviceRole.get(app))
+    val role: StateFlow<String> = _role.asStateFlow()
+    val isHub: StateFlow<Boolean> = _role
+        .map { it == com.shishir.staylinked.core.DeviceRole.HOST }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, _role.value == com.shishir.staylinked.core.DeviceRole.HOST)
 
     private val _user = MutableStateFlow(FirebaseAuth.getInstance().currentUser)
     val user: StateFlow<FirebaseUser?> = _user.asStateFlow()
@@ -82,36 +86,68 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         registeredFor = u.uid
         viewModelScope.launch {
             runCatching { Repo.ensureUser(u.uid, u.email, u.displayName) }
-            val name = prefs.deviceNameFlow.first().ifBlank { Utils.deviceName() }
-            val bleMac = runCatching {
-                (getApplication<Application>().getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager)
-                    .adapter?.address ?: ""
-            }.getOrDefault("")
-            val token = runCatching { FirebaseMessaging.getInstance().token.await() }.getOrDefault("")
-            runCatching {
-                Repo.registerDevice(u.uid, DeviceInfo(
-                    id = Utils.deviceId(getApplication()), uid = u.uid,
-                    role = BuildConfig.ROLE, name = name, model = Utils.deviceName(),
-                    appVersion = BuildConfig.VERSION_NAME, online = true, lastSeen = Date(),
-                    fcmToken = token, battery = Utils.batteryPct(getApplication())
-                ))
-                Repo.devices(u.uid).document(Utils.deviceId(getApplication()))
-                    .update("bleMac", bleMac)
-            }
             runCatching { FirebaseMessaging.getInstance().subscribeToTopic("all_users") }
-            if (prefs.serviceEnabledFlow.first()) startService()
+            if (_role.value.isNotEmpty()) {
+                registerDevice(u)
+                if (prefs.serviceEnabledFlow.first()) startService()
+            }
             maybeAutoCheckUpdate()
+        }
+    }
+
+    private suspend fun registerDevice(u: FirebaseUser) {
+        val ctx = getApplication<Application>()
+        val name = prefs.deviceNameFlow.first().ifBlank { Utils.deviceName() }
+        val bleMac = runCatching {
+            (ctx.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager)
+                .adapter?.address ?: ""
+        }.getOrDefault("")
+        val token = runCatching { FirebaseMessaging.getInstance().token.await() }.getOrDefault("")
+        val id = Utils.deviceId(ctx)
+        runCatching {
+            Repo.registerDevice(u.uid, DeviceInfo(
+                id = id, uid = u.uid,
+                role = _role.value, name = name, model = Utils.deviceName(),
+                appVersion = BuildConfig.VERSION_NAME, online = true, lastSeen = Date(),
+                fcmToken = token, battery = Utils.batteryPct(ctx)
+            ))
+            Repo.devices(u.uid).document(id).update("bleMac", bleMac)
+        }
+        // Remove legacy per-flavor device entries for this phone (id was "<androidId>-<role>").
+        runCatching {
+            Repo.devices(u.uid).get().await().documents
+                .filter { it.id.startsWith("$id-") }
+                .forEach { it.reference.delete().await() }
+        }
+    }
+
+    /** Choose or switch Host/Companion mode. Safe to call anytime after sign-in. */
+    fun setRole(newRole: String) {
+        val ctx = getApplication<Application>()
+        stopService()
+        com.shishir.staylinked.core.DeviceRole.set(ctx, newRole)
+        _role.value = newRole
+        val u = _user.value ?: return
+        viewModelScope.launch {
+            registerDevice(u)
+            if (prefs.serviceEnabledFlow.first()) startService()
         }
     }
 
     fun startService() {
         val ctx = getApplication<Application>()
-        runCatching { if (isHub) HubService.start(ctx) else CompanionService.start(ctx) }
+        runCatching {
+            when (_role.value) {
+                com.shishir.staylinked.core.DeviceRole.HOST -> HubService.start(ctx)
+                com.shishir.staylinked.core.DeviceRole.COMPANION -> CompanionService.start(ctx)
+            }
+        }
     }
 
     fun stopService() {
         val ctx = getApplication<Application>()
-        runCatching { if (isHub) HubService.stop(ctx) else CompanionService.stop(ctx) }
+        runCatching { HubService.stop(ctx) }
+        runCatching { CompanionService.stop(ctx) }
     }
 
     fun saveSettings(transform: (SettingsDoc) -> SettingsDoc) {

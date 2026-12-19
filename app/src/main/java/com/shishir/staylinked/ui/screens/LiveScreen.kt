@@ -44,7 +44,7 @@ fun LiveScreen(vm: AppViewModel, nav: NavController) {
 
     SlScreen("Live view", "Watch your home phone's camera in real time.", nav) {
         if (hub == null) {
-            EmptyState(Icons.Rounded.VideocamOff, "No home phone", "Set up StayLinked Main on your spare phone first.")
+            EmptyState(Icons.Rounded.VideocamOff, "No home phone", "Set up StayLinked in Host mode on your spare phone first.")
             return@SlScreen
         }
         if (hubs.size > 1) {

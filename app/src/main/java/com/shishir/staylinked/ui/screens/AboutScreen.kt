@@ -28,7 +28,7 @@ fun AboutScreen(vm: AppViewModel, nav: NavController) {
             Spacer(Modifier.height(16.dp))
             Text("StayLinked", style = MaterialTheme.typography.headlineLarge)
             Text(
-                (if (StayLinkedApp.isHub) "Main (home phone)" else "Companion") + " · v${BuildConfig.VERSION_NAME}",
+                (if (StayLinkedApp.isHub) "Host (home phone)" else "Companion") + " · v${BuildConfig.VERSION_NAME}",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

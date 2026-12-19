@@ -49,7 +49,7 @@ fun CompanionHomeScreen(vm: AppViewModel, nav: NavController) {
                     )
                     Text(
                         if (onlineHubs.isNotEmpty()) onlineHubs.joinToString(", ") { it.name }
-                        else "Open StayLinked Main on your spare phone",
+                        else "Set up StayLinked in Host mode on your spare phone",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

@@ -18,3 +18,4 @@ node_modules/
 .env.local
 admin-dashboard/
 admin-service-account.json
+.qoder-input-images/

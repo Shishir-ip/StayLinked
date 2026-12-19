@@ -6,8 +6,6 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.BatteryManager
 import android.provider.Settings
-import com.shishir.staylinked.BuildConfig
-import com.shishir.staylinked.StayLinkedApp
 import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -17,8 +15,7 @@ import java.util.UUID
 object Utils {
     @SuppressLint("HardwareIds")
     fun deviceId(ctx: Context): String {
-        val aid = Settings.Secure.getString(ctx.contentResolver, Settings.Secure.ANDROID_ID) ?: "unknown"
-        return aid + "-" + BuildConfig.ROLE
+        return Settings.Secure.getString(ctx.contentResolver, Settings.Secure.ANDROID_ID) ?: "unknown"
     }
 
     fun uidHash(uid: String): ByteArray =
