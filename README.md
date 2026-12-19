@@ -96,12 +96,11 @@ downloads with a progress bar and opens the system installer.
 1. Create a project at [console.firebase.google.com](https://console.firebase.google.com) (Spark/free plan works; Cloud Storage may ask for the Blaze plan on new projects — it still has a free allowance).
 2. Add **two Android apps**: `com.shishir.staylinked.main` and `com.shishir.staylinked.companion`.
 3. Enable **Authentication → Google** and **Email/Password**.
-4. Create **Firestore** and **Storage**, then deploy the rules from this repo:
+4. Create **Firestore** and **Storage** (Storage → Get started → production mode; projects created before Oct 2024 can stay on the free Spark plan), then deploy the rules from this repo:
    ```bash
    firebase deploy --only firestore,storage
    ```
-   The indexes file also enables a **TTL policy** on `clips.expiresAt` (free automatic cleanup).
-5. For belt-and-braces 3-day clip deletion, add a bucket lifecycle rule (Delete, age = 3 days) in Google Cloud Console → Storage → your bucket → Lifecycle.
+5. For belt-and-braces 3-day clip deletion, add a bucket lifecycle rule (Delete, age = 3 days) in Google Cloud Console → Storage → your bucket → Lifecycle. The apps also run a cleanup worker that deletes expired clips, so deletion works even without the lifecycle rule. (Firestore TTL on `clips.expiresAt` is optional and requires the Blaze plan.)
 6. Download `google-services.json` into `app/` (it must contain both package names).
 
 ### 2. Phones
