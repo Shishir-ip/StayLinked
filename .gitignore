@@ -16,3 +16,5 @@ node_modules/
 .vercel/
 .env
 .env.local
+admin-dashboard/
+admin-service-account.json
