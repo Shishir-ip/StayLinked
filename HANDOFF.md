@@ -41,7 +41,7 @@ ONE Android app (`com.shishir.staylinked`) with **Host mode** (spare/home phone:
 - Backend (unchanged): project `engaged-diode-431410-q0` (repurposed empty 2024 project; quota full). Firestore asia-south1 + rules + indexes; Google + Email/Password auth enabled; clips in Firestore chunks (`data/ClipStore.kt`) w/ 800 MB quota guard + 3-day CleanupWorker (Cloud Storage/TTL need Blaze — avoided). Admin SA key `admin-service-account.json` (gitignored). Admin deployed on Vercel (account githubaccshishir); live URL kept private — do not commit it.
 
 ## Remaining
-1. **Publish v1.2.2 release** (APK built + host-verified; versionCode 6). Copy `app\build\outputs\apk\release\app-release.apk` → `dist\StayLinked-v1.2.2.apk`, publish via GitHub API (template: publish-release-110.ps1; rewrite credential line, never copy [REDACTED]).
+1. **Release v1.2.2 PUBLISHED**: https://github.com/Shishir-ip/StayLinked/releases/tag/v1.2.2 — `StayLinked-v1.2.2.apk` (48,378,267 bytes), versionCode 6, apksigner verified. Committed c219a9b, pushed.
 2. **User: update BOTH phones to v1.2.2** — companion especially (advertiser watchdog). Then re-calibrate in Presence setup (margin now −12 dB) and walk-out test.
 3. Android 10 phone: get exact install error text from user.
 4. If user later gets a card: Blaze unlocks Cloud Storage + TTL; ClipStore can be swapped back (not needed).
