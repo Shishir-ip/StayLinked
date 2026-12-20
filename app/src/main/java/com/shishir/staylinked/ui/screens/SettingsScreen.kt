@@ -28,6 +28,14 @@ fun SettingsScreen(vm: AppViewModel, nav: NavController) {
     var confirmSignOut by remember { mutableStateOf(false) }
     var confirmSwitch by remember { mutableStateOf(false) }
     val isHub by vm.isHub.collectAsState()
+    var gofileToken by remember { mutableStateOf(settings.gofileToken) }
+    var testingGofile by remember { mutableStateOf(false) }
+    var meteredApp by remember { mutableStateOf(settings.turn.meteredApp) }
+    var meteredKey by remember { mutableStateOf(settings.turn.meteredKey) }
+    var turnManual by remember { mutableStateOf(false) }
+    var turnUrl by remember { mutableStateOf(settings.turn.url) }
+    var turnUser by remember { mutableStateOf(settings.turn.username) }
+    var turnPass by remember { mutableStateOf(settings.turn.password) }
 
     LaunchedEffect(Unit) {
         deviceName = vm.prefs.deviceNameFlow.first().ifBlank { Utils.deviceName() }
@@ -127,7 +135,97 @@ fun SettingsScreen(vm: AppViewModel, nav: NavController) {
         }
 
         Spacer(Modifier.height(16.dp))
-        SectionHeader("Storage")
+        SectionHeader("Clip storage")
+        SlCard(Modifier.fillMaxWidth()) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SlChip("Firebase", active = settings.clipStorage != "gofile") {
+                    vm.saveSettings { it.copy(clipStorage = "firebase") }
+                }
+                SlChip("Gofile.io", active = settings.clipStorage == "gofile") {
+                    vm.saveSettings { it.copy(clipStorage = "gofile") }
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            Text(
+                if (settings.clipStorage == "gofile")
+                    "Clips upload to your gofile.io account. If gofile is unreachable, clips fall back to Firebase automatically."
+                else "Clips are stored in your private Firebase database (free tier, 800 MB guard).",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            if (settings.clipStorage == "gofile") {
+                Spacer(Modifier.height(10.dp))
+                SlTextField(gofileToken, { gofileToken = it }, "Gofile API token")
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SlOutlinedButton("Save token", {
+                        vm.saveSettings { it.copy(gofileToken = gofileToken.trim()) }
+                        vm.toast("Gofile token saved")
+                    }, Modifier.weight(1f))
+                    SlOutlinedButton(if (testingGofile) "Testing…" else "Test", {
+                        if (!testingGofile) {
+                            testingGofile = true
+                            scope.launch {
+                                val id = com.shishir.staylinked.data.GofileClient.testToken(gofileToken.trim())
+                                testingGofile = false
+                                vm.toast(if (id != null) "Token works (account $id)" else "Token invalid or no connection")
+                            }
+                        }
+                    }, Modifier.weight(1f))
+                }
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "Setup (free, no card): 1) Open gofile.io and create an account. " +
+                        "2) Go to your profile → API token and copy it. 3) Paste it here and tap Test. " +
+                        "A registered account is required — guest uploads can't create playback links.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        Spacer(Modifier.height(16.dp))
+        SectionHeader("Live view network")
+        SlCard(Modifier.fillMaxWidth()) {
+            Text(
+                "On the same Wi-Fi, live view connects directly. To watch from mobile data or another " +
+                    "network, add a TURN relay. Easiest: a free metered.ca account (50 GB/month, no card).",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(10.dp))
+            SlTextField(meteredApp, { meteredApp = it }, "Metered app name (e.g. staylinked)")
+            Spacer(Modifier.height(8.dp))
+            SlTextField(meteredKey, { meteredKey = it }, "Metered API key")
+            Spacer(Modifier.height(8.dp))
+            SlOutlinedButton("Save relay settings", {
+                vm.saveSettings {
+                    it.copy(turn = it.turn.copy(
+                        meteredApp = meteredApp.trim(), meteredKey = meteredKey.trim(),
+                        url = turnUrl.trim(), username = turnUser.trim(), password = turnPass
+                    ))
+                }
+                vm.toast("Relay settings saved — applies to both phones")
+            }, Modifier.fillMaxWidth(), icon = Icons.Rounded.Save)
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "Setup: 1) Sign up free at metered.ca 2) Create a TURN app 3) Copy its app name and " +
+                    "API key here. Both phones use these settings automatically.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(8.dp))
+            SlChip(if (turnManual) "Hide manual TURN" else "Manual TURN server (advanced)", active = turnManual) {
+                turnManual = !turnManual
+            }
+            if (turnManual) {
+                Spacer(Modifier.height(8.dp))
+                SlTextField(turnUrl, { turnUrl = it }, "turn:your-server.com:443")
+                Spacer(Modifier.height(8.dp))
+                SlTextField(turnUser, { turnUser = it }, "Username")
+                Spacer(Modifier.height(8.dp))
+                SlTextField(turnPass, { turnPass = it }, "Password")
+            }
+        }
+
+        Spacer(Modifier.height(16.dp))
+        SectionHeader("Local cache")
         SlCard(Modifier.fillMaxWidth()) {
             SlOutlinedButton("Clear cached clips", {
                 scope.launch(kotlinx.coroutines.Dispatchers.IO) {

@@ -57,7 +57,10 @@ data class ClipMeta(
     val durationSec: Int = 10,
     val aspect: String = "16:9",
     val quality: String = "auto",
-    val sizeBytes: Long = 0
+    val sizeBytes: Long = 0,
+    val storage: String = "firestore",  // firestore | gofile
+    val gofileId: String = "",
+    val gofileUrl: String = ""
 )
 
 data class CommandEvent(
@@ -118,7 +121,24 @@ data class CameraPrefs(
     val motionCooldownSec: Int = 15,
     val continuous: Boolean = false,
     val recordAudio: Boolean = true,
-    val fps: Int = 30
+    val fps: Int = 30,
+    // When off, the camera never runs on its own — it only opens while
+    // someone is actively watching the live feed.
+    val motionEnabled: Boolean = true
+)
+
+/**
+ * TURN relay config so live view works across different networks
+ * (strict NAT / mobile data). Shared by both phones via settings.
+ * Option A: free metered.ca account (50 GB/month, no card) — app name + API key.
+ * Option B: any manual TURN server (url + username + password).
+ */
+data class TurnPrefs(
+    val meteredApp: String = "",
+    val meteredKey: String = "",
+    val url: String = "",
+    val username: String = "",
+    val password: String = ""
 )
 
 data class WeatherPrefs(
@@ -140,7 +160,8 @@ data class PresencePrefs(
     val deviceAddress: String = "",
     val deviceName: String = "",
     val threshold: Int = -85,           // dBm; below this = leaving
-    val graceSeconds: Int = 20
+    val graceSeconds: Int = 20,
+    val disconnectMode: Boolean = false // false = dBm range; true = notify when device disconnects
 )
 
 data class SettingsDoc(
@@ -154,5 +175,8 @@ data class SettingsDoc(
     val notifyMotion: Boolean = true,
     val notifyDeparture: Boolean = true,
     val standbyClock: Boolean = true,
+    val turn: TurnPrefs = TurnPrefs(),
+    val clipStorage: String = "firebase",  // firebase | gofile
+    val gofileToken: String = "",
     val updatedAt: Date = Date()
 )

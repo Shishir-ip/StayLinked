@@ -29,7 +29,8 @@ class RtcHub(
     private val scope: CoroutineScope,
     private val camera: CameraEngine,
     private val onLiveStart: () -> Unit = {},
-    private val onLiveEnd: () -> Unit = {}
+    private val onLiveEnd: () -> Unit = {},
+    private val turnProvider: () -> com.shishir.staylinked.data.model.TurnPrefs = { com.shishir.staylinked.data.model.TurnPrefs() }
 ) {
     private val factory = RtcCore.factory(ctx)
     private val pcs = HashMap<String, PeerConnection>()
@@ -50,7 +51,7 @@ class RtcHub(
         }
         Log.i("SL-RTC", "Hub handling offer ${s.id}")
         RtcCore.onRtc {
-            val pc = factory.createPeerConnection(RtcCore.iceServers(), object : PeerConnection.Observer {
+            val pc = factory.createPeerConnection(RtcCore.iceServers(turnProvider()), object : PeerConnection.Observer {
                 override fun onSignalingChange(p0: PeerConnection.SignalingState?) {}
                 override fun onIceConnectionChange(state: PeerConnection.IceConnectionState?) {
                     Log.i("SL-RTC", "Hub ${s.id} ICE: $state")

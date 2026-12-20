@@ -17,7 +17,8 @@ class RtcCompanion(
     ctx: Context,
     private val uid: String,
     private val myId: String,
-    private val scope: CoroutineScope
+    private val scope: CoroutineScope,
+    private val turnProvider: () -> com.shishir.staylinked.data.model.TurnPrefs = { com.shishir.staylinked.data.model.TurnPrefs() }
 ) {
     private val factory = RtcCore.factory(ctx)
     private var pc: PeerConnection? = null
@@ -44,7 +45,7 @@ class RtcCompanion(
         pendingRemote.clear()
         onState?.invoke("connecting")
 
-        val conn = factory.createPeerConnection(RtcCore.iceServers(), object : PeerConnection.Observer {
+        val conn = factory.createPeerConnection(RtcCore.iceServers(turnProvider()), object : PeerConnection.Observer {
             override fun onSignalingChange(p0: PeerConnection.SignalingState?) {}
             override fun onIceConnectionChange(state: PeerConnection.IceConnectionState?) {
                 android.util.Log.i("SL-RTC", "Companion $id ICE: $state")

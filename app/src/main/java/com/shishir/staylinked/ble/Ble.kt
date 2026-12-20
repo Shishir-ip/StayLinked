@@ -83,6 +83,12 @@ class HubScanner(private val ctx: Context) {
     var onState: ((key: String, state: String) -> Unit)? = null
     var threshold: Int = -85
     var graceSeconds: Int = 20
+    /**
+     * false = Range mode: depart when signal drops below the dBm threshold.
+     * true  = Disconnect mode: ignore signal strength; depart only when the
+     *         device is lost (no advertisements) for the grace period.
+     */
+    var disconnectMode: Boolean = false
 
     /**
      * Per-device state machine. A departure may ONLY fire from PRESENT (the
@@ -167,22 +173,27 @@ class HubScanner(private val ctx: Context) {
     }
 
     private fun evaluate(key: String, sm: Double, now: Long) {
+        // Range mode gates on signal strength; Disconnect mode treats ANY
+        // sighting as "connected" and only departs on signal loss (see tick).
+        val strongEnough = disconnectMode || sm > threshold + 6
+        val tooWeak = !disconnectMode && sm < threshold
+        val confirmMs = if (disconnectMode) 10_000L else 20_000L
         when (state[key] ?: State.UNKNOWN) {
             State.UNKNOWN -> {
-                // Only a sustained STRONG signal proves the device is home.
-                // Weak readings (e.g. walking back towards home) never depart.
-                if (sm > threshold + 6) {
+                // Only a sustained signal proves the device is home. Weak
+                // readings (e.g. walking back towards home) never depart.
+                if (strongEnough) {
                     val since = presentSince.getOrPut(key) { now }
-                    if (now - since >= 20_000L) {
+                    if (now - since >= confirmMs) {
                         state[key] = State.PRESENT
                         presentSince.remove(key); belowSince.remove(key)
-                        android.util.Log.i("SL-BLE", "$key confirmed PRESENT (sm=${sm.toInt()} dBm)")
+                        android.util.Log.i("SL-BLE", "$key confirmed PRESENT (sm=${sm.toInt()} dBm, mode=${if (disconnectMode) "disconnect" else "range"})")
                         onState?.invoke(key, "home")
                     }
                 } else presentSince.remove(key)
             }
             State.PRESENT -> {
-                if (sm < threshold) {
+                if (tooWeak) {
                     val since = belowSince.getOrPut(key) { now }
                     if (now - since >= graceSeconds * 1000L) {
                         state[key] = State.AWAY
@@ -194,7 +205,7 @@ class HubScanner(private val ctx: Context) {
                 } else belowSince.remove(key)
             }
             State.AWAY -> {
-                if (sm > threshold + 6) {
+                if (strongEnough) {
                     val since = aboveSince.getOrPut(key) { now }
                     if (now - since >= 10_000L) {
                         state[key] = State.PRESENT
@@ -235,10 +246,13 @@ class HubScanner(private val ctx: Context) {
                     if (now - seen <= timeout) continue
                     val lastRssi = ema[key]
                     if (st == State.PRESENT) {
-                        // A real walk-out weakens gradually. If the last reading
-                        // was still STRONG, silence = advertiser/scan throttling,
+                        // Range mode: a real walk-out weakens gradually. If the last
+                        // reading was still STRONG, silence = advertiser/scan throttling,
                         // NOT a departure — stay PRESENT (no false notification).
-                        if (lastRssi != null && lastRssi >= threshold + 10) continue
+                        // Disconnect mode: any sighting = present, so signal loss IS
+                        // the departure trigger (the screen-aware timeout above already
+                        // absorbs scan throttling).
+                        if (!disconnectMode && lastRssi != null && lastRssi >= threshold + 10) continue
                         state[key] = State.AWAY
                         belowSince.remove(key)
                         android.util.Log.i("SL-BLE", "No signal from $key for ${timeout / 1000}s (last=${lastRssi?.toInt()} dBm) — departure")

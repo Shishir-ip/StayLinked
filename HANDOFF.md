@@ -3,6 +3,17 @@
 ## Goal
 ONE Android app (`com.shishir.staylinked`) with **Host mode** (spare/home phone: BLE departure detection, motion camera + 10s clips, WebRTC live feed source, WOL, weather tips) and **Companion mode** (carried phone: checklist notifications w/ snooze, live view + controls, clip playback), selectable at first launch and switchable in Settings. Firebase backend (Auth/Firestore/FCM), 3-day clip auto-delete, GitHub releases + private admin dashboard on Vercel.
 
+## Done so far (session 6 — v1.3.0)
+- **Disconnect detection mode** (user request): `PresencePrefs.disconnectMode` (Models.kt); `HubScanner.disconnectMode` — any sighting = PRESENT (confirm 10 s), departure only on signal loss via the screen-aware no-signal timeout (the strong-last-RSSI guard is range-mode-only now). `HubService.applyPresence` sets it + restarts scanner on mode change (mode key suffix `:disconnect`/`:range`). PresenceScreen: "Detection mode" chips (Signal range / Disconnect); dBm slider + calibrate hidden in disconnect mode.
+  - **Bug fixed**: mode-string parsing used `substringBefore(":")` which truncated MAC addresses (contain colons) → "invalid device address 9C" crash. Now `removeSuffix(":disconnect").removeSuffix(":range")`. Verified scanner starts with full MAC `9C:AA:5D:27:98:28`, no crash.
+- **Motion-detection toggle** (HubHome): camera only opens for Live view when motion watch off; camera stays closed while home/in-range. `HubService.reconcileCamera` gates on live sessions + `isPersonAway()`.
+- **Camera HAL hang/ANR fix**: minimum-runtime + restart-gap guards in HubService camera lifecycle (rapid bind/unbind hung the Motorola camera HAL → main-thread ANR).
+- **gofile.io clip storage**: `data/GofileClient.kt` (servers→upload→directlinks; guest tokens blocked from directlinks → needs registered account token). `ClipUploader` routes gofile w/ Firebase fallback; `ClipStore` integrity check (missing chunks reported, not hung). Settings → Clip storage (token + firebase/gofile). ClipsScreen download button.
+- **TURN relay**: old `openrelay.metered.ca` is DEAD (resolves to 192.0.2.1 placeholder). `TurnPrefs` + Settings → Live view Metered API key setup (free 50 GB/mo, no card; API confirmed). RtcCore builds ICE servers from prefs.
+- **Live view**: companion timeout/offline logic hardened; same-Wi-Fi direct P2P, cross-network via configured TURN.
+- Build v1.3.0 (versionCode 7) SUCCESS; installed on host ZY22FMW7XM; disconnect-mode scanner start verified, crash buffer empty. Restored user's range mode after test.
+- Helper scripts (admin-dashboard/, private repo): set-disconnect.mjs, check-state.mjs, check-events.mjs, inspect-rtc.mjs, toggle-watch.mjs.
+
 ## Done so far (session 5 — v1.2.2, verified on host phone via adb)
 - **Crash fixes (from real logcat + R8 mapping deobfuscation)**:
   - `HubService$...onDeparture` called ITSELF (Kotlin scope resolution) → StackOverflow on every departure. Fixed with explicit `this@HubService.onDeparture(...)`.
@@ -41,10 +52,11 @@ ONE Android app (`com.shishir.staylinked`) with **Host mode** (spare/home phone:
 - Backend (unchanged): project `engaged-diode-431410-q0` (repurposed empty 2024 project; quota full). Firestore asia-south1 + rules + indexes; Google + Email/Password auth enabled; clips in Firestore chunks (`data/ClipStore.kt`) w/ 800 MB quota guard + 3-day CleanupWorker (Cloud Storage/TTL need Blaze — avoided). Admin SA key `admin-service-account.json` (gitignored). Admin deployed on Vercel (account githubaccshishir); live URL kept private — do not commit it.
 
 ## Remaining
-1. **Release v1.2.2 PUBLISHED**: https://github.com/Shishir-ip/StayLinked/releases/tag/v1.2.2 — `StayLinked-v1.2.2.apk` (48,378,267 bytes), versionCode 6, apksigner verified. Committed c219a9b, pushed.
-2. **User: update BOTH phones to v1.2.2** — companion especially (advertiser watchdog). Then re-calibrate in Presence setup (margin now −12 dB) and walk-out test.
-3. Android 10 phone: get exact install error text from user.
-4. If user later gets a card: Blaze unlocks Cloud Storage + TTL; ClipStore can be swapped back (not needed).
+1. **Release v1.3.0 PUBLISHED**: https://github.com/Shishir-ip/StayLinked/releases/tag/v1.3.0 — `StayLinked-v1.3.0.apk` (48,411,071 bytes), versionCode 7, apksigner verified CN=StayLinked.
+2. **User: update BOTH phones to v1.3.0.** Companion still on v1.2.2 (fine). For cross-network live view add a free Metered TURN key (Settings → Live view); for gofile clips add a registered gofile token (Settings → Clip storage).
+3. **User test needed**: disconnect-mode walk-out (tracked OPPO Find X9 Pro by address wasn't advertising nearby during automated test, so presence confirmation couldn't be observed live — logic + clean start verified). Note: tracking a phone by BLE address is unreliable (address rotates); companion-app signal mode is recommended.
+4. Android 10 phone: get exact install error text from user.
+5. If user later gets a card: Blaze unlocks Cloud Storage + TTL; ClipStore can be swapped back (not needed).
 
 ## Gotchas
 - Firebase CLI config lives at `$XDG_CONFIG_HOME/configstore/firebase-tools.json` (QwenWork shell sets XDG per session) — NOT %APPDATA%.

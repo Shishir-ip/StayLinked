@@ -75,7 +75,9 @@ private fun LiveSession(vm: AppViewModel, hub: DeviceInfo) {
     var quality by remember { mutableStateOf(settings.camera.quality) }
     var remoteTrack by remember { mutableStateOf<VideoTrack?>(null) }
 
-    val rtc = remember(hub.id) { RtcCompanion(ctx, uid, myId, scope) }
+    val rtc = remember(hub.id) {
+        RtcCompanion(ctx, uid, myId, scope, turnProvider = { vm.settings.value.turn })
+    }
     val recorder = remember(hub.id) { RtcRecorder(ctx) }
     val renderer = remember(hub.id) {
         SurfaceViewRenderer(ctx).apply {
@@ -117,7 +119,7 @@ private fun LiveSession(vm: AppViewModel, hub: DeviceInfo) {
                         Icon(Icons.Rounded.Videocam, null, tint = Color.White.copy(alpha = 0.6f), modifier = Modifier.size(36.dp))
                         Spacer(Modifier.height(8.dp))
                         Text(
-                            if (state == "failed") "Connection failed — is the home phone online?" else "Tap Start to watch",
+                            if (state == "failed") "Connection failed. Check the home phone is online — on mobile data, add a TURN relay in Settings → Live view network." else "Tap Start to watch",
                             color = Color.White.copy(alpha = 0.7f), style = MaterialTheme.typography.bodySmall
                         )
                     }
@@ -155,7 +157,13 @@ private fun LiveSession(vm: AppViewModel, hub: DeviceInfo) {
                 icon = Icons.Rounded.PlayArrow,
                 onClick = {
                     state = "connecting"
-                    rtc.start(hub.id, quality, settings.camera.aspect, micPerm.status.isGranted)
+                    scope.launch {
+                        // Warm the TURN credential cache off the UI thread first.
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            runCatching { RtcCore.iceServers(vm.settings.value.turn) }
+                        }
+                        rtc.start(hub.id, quality, settings.camera.aspect, micPerm.status.isGranted)
+                    }
                 },
                 modifier = Modifier.fillMaxWidth(),
                 enabled = hub.online

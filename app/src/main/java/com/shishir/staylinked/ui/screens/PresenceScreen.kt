@@ -206,7 +206,28 @@ fun PresenceScreen(vm: AppViewModel, nav: NavController) {
         }
 
         Spacer(Modifier.height(16.dp))
-        SectionHeader("Leaving threshold")
+        SectionHeader("Detection mode")
+        SlCard(Modifier.fillMaxWidth()) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SlChip("Signal range (dBm)", active = !p.disconnectMode) {
+                    save { it.copy(disconnectMode = false) }
+                }
+                SlChip("Disconnect", active = p.disconnectMode) {
+                    save { it.copy(disconnectMode = true) }
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            Text(
+                if (p.disconnectMode)
+                    "Simple mode: you're “home” whenever the device is seen at all. The reminder fires only when its Bluetooth signal is lost for the grace period (i.e. it disconnects / goes out of range). No dBm tuning needed."
+                else
+                    "Range mode: you're “home” while the signal is stronger than the threshold below. The reminder fires when it drops below that for the grace period. Use Calibrate to set it at your door.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+
+        Spacer(Modifier.height(16.dp))
+        SectionHeader(if (p.disconnectMode) "Disconnect sensitivity" else "Leaving threshold")
         SlCard(Modifier.fillMaxWidth()) {
             val showLive = p.enabled && liveKey.isNotEmpty() &&
                 (p.source == "companion" || liveKey == "companion" || liveKey.equals(p.deviceAddress, ignoreCase = true))
@@ -235,30 +256,37 @@ fun PresenceScreen(vm: AppViewModel, nav: NavController) {
                     style = MaterialTheme.typography.bodySmall, color = WarnAmber)
                 Spacer(Modifier.height(10.dp))
             }
-            Text("Leaving threshold: ${p.threshold} dBm", style = MaterialTheme.typography.titleMedium)
-            Slider(
-                value = p.threshold.toFloat(),
-                onValueChange = { v -> save { it.copy(threshold = v.toInt()) } },
-                valueRange = -100f..-50f, steps = 49
-            )
-            Text(
-                "When the signal stays below this for the grace period, your companion phone gets the checklist reminder. Lower (e.g. -90) = trigger only when far away; higher (e.g. -70) = trigger sooner.",
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            if (showLive) {
-                Spacer(Modifier.height(12.dp))
-                SlOutlinedButton(
-                    "Calibrate: use current signal − 12 dB",
-                    {
-                        val t = (liveRssi.toInt() - 12).coerceIn(-100, -50)
-                        save { it.copy(threshold = t) }
-                        vm.toast("Threshold set to $t dBm — walk out to test")
-                    },
-                    Modifier.fillMaxWidth(), icon = Icons.Rounded.MyLocation
+            if (!p.disconnectMode) {
+                Text("Leaving threshold: ${p.threshold} dBm", style = MaterialTheme.typography.titleMedium)
+                Slider(
+                    value = p.threshold.toFloat(),
+                    onValueChange = { v -> save { it.copy(threshold = v.toInt()) } },
+                    valueRange = -100f..-50f, steps = 49
                 )
-                Spacer(Modifier.height(6.dp))
-                Text("Stand where you want the reminder to trigger (e.g. at your door), then tap calibrate. The 12 dB margin keeps normal signal dips at home from triggering it.",
-                    style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    "When the signal stays below this for the grace period, your companion phone gets the checklist reminder. Lower (e.g. -90) = trigger only when far away; higher (e.g. -70) = trigger sooner.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (showLive) {
+                    Spacer(Modifier.height(12.dp))
+                    SlOutlinedButton(
+                        "Calibrate: use current signal − 12 dB",
+                        {
+                            val t = (liveRssi.toInt() - 12).coerceIn(-100, -50)
+                            save { it.copy(threshold = t) }
+                            vm.toast("Threshold set to $t dBm — walk out to test")
+                        },
+                        Modifier.fillMaxWidth(), icon = Icons.Rounded.MyLocation
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text("Stand where you want the reminder to trigger (e.g. at your door), then tap calibrate. The 12 dB margin keeps normal signal dips at home from triggering it.",
+                        style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            } else {
+                Text(
+                    "The reminder fires when the tracked device's signal disappears for the grace period below. Keep the device advertising while you're home; walking out of Bluetooth range triggers it.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
             Spacer(Modifier.height(14.dp))
             Text("Grace period: ${p.graceSeconds} s", style = MaterialTheme.typography.titleMedium)

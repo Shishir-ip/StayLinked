@@ -46,6 +46,9 @@ class HubService : LifecycleService() {
     private var lastMotionNotifyMs = 0L
     private var cameraStarted = false
     private var cameraStarting = false
+    private var cameraStartedAt = 0L
+    private var lastCameraStopAt = 0L
+    private var cameraTransition: Job? = null
     private var watchEnabled = false
     private var liveSessions = 0
     private var scannerMode = ""
@@ -98,9 +101,14 @@ class HubService : LifecycleService() {
         alarm = AlarmPlayer(this)
         rtcHub = RtcHub(this, uid, myId, scope, camera!!,
             onLiveStart = { scope.launch { onLiveSessionStart() } },
-            onLiveEnd = { scope.launch { onLiveSessionEnd() } })
+            onLiveEnd = { scope.launch { onLiveSessionEnd() } },
+            turnProvider = { settings.turn })
         scanner = HubScanner(this).also { s ->
-            s.onState = { k, st -> RssiBus.lastState = st; RssiBus.lastStateKey = k }
+            s.onState = { k, st ->
+                RssiBus.lastState = st; RssiBus.lastStateKey = k
+                // Home/away flips decide whether the motion camera may run.
+                reconcileCamera()
+            }
             s.listener = object : HubScanner.Listener {
                 override fun onRssi(deviceKey: String, rssi: Int, smoothed: Double) {
                     RssiBus.publish(deviceKey, rssi, smoothed)
@@ -168,6 +176,7 @@ class HubService : LifecycleService() {
             }
             camera?.start(settings.camera)
             cameraStarted = true
+            cameraStartedAt = System.currentTimeMillis()
             android.util.Log.i("SL-Hub", "Camera started (watch=$watchEnabled live=$liveSessions)")
         } catch (e: Throwable) {
             android.util.Log.e("SL-Hub", "Camera start failed", e)
@@ -179,22 +188,52 @@ class HubService : LifecycleService() {
     }
 
     private fun stopCamera() {
+        runCatching { camera?.setTorch(false) }
         camera?.stop()
         cameraStarted = false
+        lastCameraStopAt = System.currentTimeMillis()
         startForegroundCompat(ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE or ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
     }
 
-    /** Camera runs when motion-watch is on OR a live view session is active. */
+    /**
+     * Motion watch may run only when: Camera watch is on, motion detection is
+     * enabled, AND the tracked person is confirmed away (or presence detection
+     * is disabled). While they're home the camera stays fully closed.
+     */
+    private fun motionWatchActive(): Boolean =
+        watchEnabled && settings.camera.motionEnabled &&
+            (!settings.presence.enabled || scanner?.isPersonAway(trackedKey()) == true)
+
+    /**
+     * Camera runs for an active live view, or for motion watch while away.
+     * Some camera HALs (e.g. this Motorola) hang if unbound immediately after
+     * binding, which then blocks the main thread (ANR). Guard with a minimum
+     * run time before closing and a short gap before reopening.
+     */
     @Synchronized
     private fun reconcileCamera() {
-        val want = watchEnabled || liveSessions > 0
-        if (want && !cameraStarted && !cameraStarting) {
-            cameraStarting = true
-            scope.launch {
-                try { startCamera() } finally { cameraStarting = false }
+        val want = liveSessions > 0 || motionWatchActive()
+        if (want) {
+            cameraTransition?.cancel(); cameraTransition = null
+            if (!cameraStarted && !cameraStarting) {
+                val gap = System.currentTimeMillis() - lastCameraStopAt
+                if (lastCameraStopAt > 0 && gap < MIN_CAMERA_GAP_MS) {
+                    cameraTransition = scope.launch { delay(MIN_CAMERA_GAP_MS - gap); reconcileCamera() }
+                    return
+                }
+                cameraStarting = true
+                scope.launch {
+                    try { startCamera() } finally { cameraStarting = false }
+                }
             }
-        } else if (!want && cameraStarted) {
-            stopCamera()
+        } else if (cameraStarted) {
+            val run = System.currentTimeMillis() - cameraStartedAt
+            if (run >= MIN_CAMERA_RUN_MS) {
+                android.util.Log.i("SL-Hub", "Camera closed (home or motion detection off)")
+                stopCamera()
+            } else if (cameraTransition == null) {
+                cameraTransition = scope.launch { delay(MIN_CAMERA_RUN_MS - run); reconcileCamera() }
+            }
         }
     }
 
@@ -215,6 +254,7 @@ class HubService : LifecycleService() {
         settings = s
         if (camChanged) camera?.applyPrefs(s.camera)
         applyPresence(s.presence)
+        reconcileCamera()
     }
 
     /** Configure the BLE scanner from the Presence setup (companion phones or a specific device). */
@@ -222,6 +262,7 @@ class HubService : LifecycleService() {
         val s = scanner ?: return
         s.threshold = p.threshold
         s.graceSeconds = p.graceSeconds
+        s.disconnectMode = p.disconnectMode
         if (p.enabled && !Utils.locationEnabled(this) && !locationWarned) {
             locationWarned = true
             Notifier.showSimple(this, Notifier.CH_GENERAL, "Location is off — detection paused",
@@ -231,13 +272,13 @@ class HubService : LifecycleService() {
             !p.enabled -> ""
             p.source == "device" && p.deviceAddress.isNotBlank() -> "device:${p.deviceAddress.uppercase()}"
             else -> "companion"
-        }
+        } + if (p.disconnectMode) ":disconnect" else ":range"
         if (mode == scannerMode) return
         scannerMode = mode
         s.stop()
         when {
-            mode == "companion" -> s.start(uid, null)
-            mode.startsWith("device:") -> s.start(uid, mode.removePrefix("device:"))
+            mode.startsWith("companion") -> s.start(uid, null)
+            mode.startsWith("device:") -> s.start(uid, mode.removePrefix("device:").removeSuffix(":disconnect").removeSuffix(":range"))
         }
     }
 
@@ -320,6 +361,8 @@ class HubService : LifecycleService() {
 
     companion object {
         const val ACTION_STOP = "stop"
+        private const val MIN_CAMERA_RUN_MS = 8_000L
+        private const val MIN_CAMERA_GAP_MS = 3_000L
         fun start(ctx: Context) {
             val i = Intent(ctx, HubService::class.java)
             androidx.core.content.ContextCompat.startForegroundService(ctx, i)

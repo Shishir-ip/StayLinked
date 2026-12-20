@@ -34,7 +34,43 @@ fun ClipsScreen(vm: AppViewModel) {
     val scope = rememberCoroutineScope()
     var playing by remember { mutableStateOf<ClipMeta?>(null) }
     var downloading by remember { mutableStateOf<String?>(null) }
+    var saving by remember { mutableStateOf<String?>(null) }
     var progress by remember { mutableStateOf(0f) }
+    var pendingSave by remember { mutableStateOf<Pair<ClipMeta, File>?>(null) }
+
+    val storagePerm = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val p = pendingSave
+        pendingSave = null
+        if (p != null && granted) {
+            scope.launch {
+                val name = "StayLinked_${p.first.id}.mp4"
+                val saved = com.shishir.staylinked.data.ClipStore.saveToDownloads(ctx, p.second, name)
+                vm.toast(if (saved != null) "Saved to Downloads/$saved" else "Could not save clip")
+                saving = null
+            }
+        } else if (p != null) {
+            vm.toast("Storage permission is needed to save clips on this Android version")
+            saving = null
+        }
+    }
+
+    fun saveToDownloads(c: ClipMeta, file: File) {
+        if (android.os.Build.VERSION.SDK_INT < 29 &&
+            androidx.core.content.ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
+            != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            pendingSave = c to file
+            storagePerm.launch(android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
+            return
+        }
+        scope.launch {
+            val name = "StayLinked_${c.id}.mp4"
+            val saved = com.shishir.staylinked.data.ClipStore.saveToDownloads(ctx, file, name)
+            vm.toast(if (saved != null) "Saved to Downloads/$saved" else "Could not save clip")
+            saving = null
+        }
+    }
 
     SlScreen("Clips", "Motion recordings from your home phones. Auto-deleted after 3 days.") {
         if (clips.isEmpty()) {
@@ -50,7 +86,7 @@ fun ClipsScreen(vm: AppViewModel) {
                         val file = com.shishir.staylinked.data.ClipStore.download(ctx, vm.user.value?.uid ?: return@launch, c) { p -> progress = p }
                         playing = c
                     } catch (e: Exception) {
-                        vm.toast("Could not load clip: ${e.message}")
+                        vm.toast(e.message ?: "Could not load clip")
                     }
                     downloading = null
                     progress = 0f
@@ -78,7 +114,24 @@ fun ClipsScreen(vm: AppViewModel) {
                             SlChip("${c.durationSec}s")
                             SlChip(c.aspect)
                             SlChip(Utils.fmtSize(c.sizeBytes))
+                            if (c.storage == "gofile") SlChip("gofile")
                         }
+                    }
+                    IconButton(onClick = {
+                        if (saving != null) return@IconButton
+                        saving = c.id
+                        scope.launch {
+                            try {
+                                val file = com.shishir.staylinked.data.ClipStore.download(ctx, vm.user.value?.uid ?: return@launch, c)
+                                saveToDownloads(c, file)
+                            } catch (e: Exception) {
+                                vm.toast(e.message ?: "Could not download clip")
+                                saving = null
+                            }
+                        }
+                    }) {
+                        if (saving == c.id) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                        else Icon(Icons.Rounded.Download, "Download", Modifier.size(20.dp))
                     }
                     IconButton(onClick = {
                         scope.launch {

@@ -95,10 +95,20 @@ fun HubHomeScreen(vm: AppViewModel, nav: NavController) {
         SlCard(Modifier.fillMaxWidth()) {
             SlSwitchRow(
                 title = "Camera watch",
-                subtitle = if (me?.cameraEnabled == true) "Recording motion clips" else "Camera is off",
+                subtitle = if (me?.cameraEnabled == true) "Armed — opens only when needed" else "Camera is off",
                 checked = me?.cameraEnabled == true,
                 onCheckedChange = { vm.setCameraEnabled(myId, it) },
                 icon = Icons.Rounded.Videocam
+            )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            SlSwitchRow(
+                title = "Motion detection",
+                subtitle = if (settings.camera.motionEnabled)
+                    "Auto-records only while you're away from home"
+                else "Off — camera opens only for live view",
+                checked = settings.camera.motionEnabled,
+                onCheckedChange = { v -> vm.saveSettings { it.copy(camera = it.camera.copy(motionEnabled = v)) } },
+                icon = Icons.Rounded.Sensors
             )
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             SlSwitchRow(
@@ -135,7 +145,7 @@ fun HubHomeScreen(vm: AppViewModel, nav: NavController) {
         }
         Spacer(Modifier.height(12.dp))
         Text(
-            "Clips upload to your private Firebase cloud and auto-delete after 3 days. Keep this phone charged and on Wi-Fi.",
+            "While you're home the camera stays closed. Clips upload to your chosen cloud storage and auto-delete after 3 days. Keep this phone charged and on Wi-Fi.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
