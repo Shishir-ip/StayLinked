@@ -69,11 +69,17 @@ class CompanionService : LifecycleService() {
                 ticks++
                 val a = advertiser ?: continue
                 if (!a.advertising || ticks % 10 == 0) {
-                    android.util.Log.i("SL-BLE", "Advertiser watchdog: refresh (advertising=${a.advertising})")
+                    android.util.Log.i("SL-BLE", "Advertiser watchdog: refresh (advertising=${a.advertising} err=${a.lastError})")
                     a.stop()
                     a.start(uid)
-                    delay(2000)
-                    runCatching { Repo.updateDevice(uid, myId, mapOf("advertising" to a.advertising)) }
+                    delay(6500)
+                    runCatching {
+                        Repo.updateDevice(uid, myId, mapOf(
+                            "advertising" to a.advertising,
+                            "advertiseError" to a.lastError,
+                            "locationOn" to Utils.locationEnabled(this@CompanionService)
+                        ))
+                    }
                 }
             }
         }

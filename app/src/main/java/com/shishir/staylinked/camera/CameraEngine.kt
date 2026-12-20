@@ -36,6 +36,14 @@ class CameraEngine(
     /** When set, motion alerts + auto clips only fire if this returns true
      *  (used to stay silent while the tracked person is home). */
     @Volatile var motionGate: (() -> Boolean)? = null
+    /** Called when the camera HAL keeps failing (crash loop). The service must
+     *  unbind and back off — CameraX alone would retry forever, draining the
+     *  battery and crash-looping the vendor camera provider. */
+    var onFatalError: (() -> Unit)? = null
+    /** Set after a HAL crash: cap streams to a config this device survives. */
+    @Volatile var halSafeMode = false
+    private var errCount = 0
+    private var lastErrMs = 0L
 
     private val executor = Executors.newSingleThreadExecutor()
     private val main = android.os.Handler(android.os.Looper.getMainLooper())
@@ -52,18 +60,15 @@ class CameraEngine(
         private set
     var isRunning = false
         private set
+    private var fedFrames = 0L
+    private var analysisFrames = 0L
+    private var convFailLogged = false
 
     fun aspectFloat(a: String): Float = when (a) {
         "9:16" -> 9f / 16f
         "1:1" -> 1f
         "4:3" -> 4f / 3f
         else -> 16f / 9f
-    }
-
-    private fun analysisSize(q: String): Size = when (q) {
-        "fhd" -> Size(1920, 1080)
-        "hd" -> Size(1280, 720)
-        else -> Size(640, 480)
     }
 
     private fun effectiveQuality(): String {
@@ -78,13 +83,16 @@ class CameraEngine(
     @SuppressLint("MissingPermission")
     suspend fun start(newPrefs: CameraPrefs) {
         prefs = newPrefs
-        val p = ProcessCameraProvider.getInstance(ctx).await()
+        // Never hang forever if the camera service is wedged.
+        val p = kotlinx.coroutines.withTimeout(15_000) {
+            ProcessCameraProvider.getInstance(ctx).await()
+        }
         provider = p
         // CameraX binds lifecycle observers — MUST happen on the main thread,
         // otherwise LifecycleRegistry throws and the service coroutine dies.
         withContext(Dispatchers.Main) { bind(p) }
         isRunning = true
-        android.util.Log.i("SL-Cam", "Camera bound (quality=${effectiveQuality()} aspect=${prefs.aspect})")
+        android.util.Log.i("SL-Cam", "Camera bound (quality=${effectiveQuality()} aspect=${prefs.aspect} halSafe=$halSafeMode)")
         onStateChanged?.invoke(true, isRecording)
     }
 
@@ -92,8 +100,14 @@ class CameraEngine(
     private fun bind(p: ProcessCameraProvider) {
         p.unbindAll()
         motion.reset()
+        convFailLogged = false
+        analysisFrames = 0
         val q = effectiveQuality()
-        val selector = when (q) {
+        // Some vendor HALs (Qualcomm CamX on this Motorola) SIGABRT with
+        // "ubsan: add-overflow" on FHD + non-16:9 viewport crops. After one
+        // fatal error we cap the record stream to HD for those aspects.
+        val recordQ = if (halSafeMode && prefs.aspect != "16:9" && q == "fhd") "hd" else q
+        val selector = when (recordQ) {
             "sd" -> QualitySelector.from(Quality.SD, FallbackStrategy.higherQualityOrLowerThan(Quality.SD))
             "hd" -> QualitySelector.from(Quality.HD, FallbackStrategy.higherQualityOrLowerThan(Quality.HD))
             else -> QualitySelector.from(Quality.FHD, FallbackStrategy.lowerQualityOrHigherThan(Quality.FHD))
@@ -103,8 +117,10 @@ class CameraEngine(
             .setExecutor(executor)
             .build()
         val videoCapture = VideoCapture.withOutput(recorder)
+        // Motion analysis never needs more than 720p — a 1080p analysis stream
+        // alongside FHD record is what pushes fragile HALs over the edge.
         val analysis = ImageAnalysis.Builder()
-            .setTargetResolution(analysisSize(q))
+            .setTargetResolution(Size(1280, 720))
             .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
             .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
             .build()
@@ -128,7 +144,28 @@ class CameraEngine(
         val selectorCam = CameraSelector.DEFAULT_BACK_CAMERA
         camera = p.bindToLifecycle(lifecycle, selectorCam, group)
         videoCaptureRef = videoCapture
-        if (torchDesired) runCatching { camera?.cameraControl?.enableTorch(true) }
+        // Watch for HAL failures. CameraX auto-retries forever on device
+        // errors; after repeated failures we tell the service to back off.
+        camera?.cameraInfo?.cameraState?.removeObservers(lifecycle)
+        camera?.cameraInfo?.cameraState?.observe(lifecycle) { st ->
+            val err = st.error ?: return@observe
+            if (err.code == 7 /* do-not-disturb mode */) return@observe
+            val now = System.currentTimeMillis()
+            if (now - lastErrMs > 60_000) errCount = 0
+            lastErrMs = now
+            errCount++
+            android.util.Log.w("SL-Cam", "Camera state error code=${err.code} count=$errCount")
+            if (errCount >= 3) {
+                errCount = 0
+                halSafeMode = true
+                onFatalError?.invoke()
+            }
+        }
+        // Re-apply the torch after a rebind: opening the camera resets it, and
+        // the first enableTorch right after bind often fails. Retry off-main.
+        if (torchDesired) main.postDelayed({
+            if (torchDesired && isRunning) setTorch(true)
+        }, 600)
     }
 
     private var videoCaptureRef: VideoCapture<Recorder>? = null
@@ -146,15 +183,30 @@ class CameraEngine(
                 // keep rolling in continuous mode
             }
             val obs = rtcObserver
+            analysisFrames++
+            if (analysisFrames % 150L == 0L) {
+                android.util.Log.i("SL-Cam", "analysis frames=$analysisFrames rtcObserver=${obs != null} fed=$fedFrames")
+            }
             if (obs != null) {
                 val buffer = FrameConverter.toI420(image, aspectFloat(prefs.aspect))
                 if (buffer != null) {
-                    val frame = VideoFrame(buffer, image.imageInfo.rotationDegrees, image.imageInfo.timestamp)
+                    // Monotonic clock: sensor timestamps can reset across camera
+                    // restarts and make the encoder drop every frame (black feed).
+                    val frame = VideoFrame(buffer, image.imageInfo.rotationDegrees, System.nanoTime())
                     obs.onFrameCaptured(frame)
                     buffer.release()
+                    fedFrames++
+                    if (fedFrames == 1L || fedFrames % 150L == 0L) android.util.Log.i("SL-Cam", "RTC frames fed: $fedFrames")
+                } else if (!convFailLogged) {
+                    convFailLogged = true
+                    android.util.Log.w("SL-Cam", "FrameConverter returned null (format=${image.format} ${image.width}x${image.height})")
                 }
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            if (!convFailLogged) {
+                convFailLogged = true
+                android.util.Log.e("SL-Cam", "onFrame error", e)
+            }
         } finally {
             image.close()
         }
@@ -212,17 +264,22 @@ class CameraEngine(
 
     @Volatile private var torchDesired = false
 
-    /** Returns true only if the torch actually switched. Works with or without the camera bound. */
+    /** Returns true only if the torch actually switched. Works with or without the camera bound.
+     *  Every wait is bounded — a blocking .get() on a dead camera HAL hangs the
+     *  calling thread forever (this froze session-end cleanup and left the
+     *  camera crash-looping). */
     fun setTorch(on: Boolean): Boolean {
         torchDesired = on
         val cam = camera
         if (cam != null && isRunning) {
             // Right after binding, the first enableTorch can fail — retry briefly.
-            repeat(3) { attempt ->
-                val ok = runCatching { cam.cameraControl.enableTorch(on).get() }.isSuccess
+            repeat(2) { attempt ->
+                val ok = runCatching {
+                    cam.cameraControl.enableTorch(on)
+                        .get(1200, java.util.concurrent.TimeUnit.MILLISECONDS)
+                }.isSuccess
                 android.util.Log.i("SL-Cam", "Torch via CameraX: on=$on ok=$ok (attempt ${attempt + 1})")
                 if (ok) return true
-                Thread.sleep(250)
             }
         }
         return torchViaManager(on)
@@ -257,7 +314,9 @@ class CameraEngine(
         stopClip()
         torchDesired = false
         isRunning = false
-        rtcObserver = null
+        // Keep rtcObserver: the live session's video source outlives camera
+        // restarts. Nulling it here permanently blacked out the feed after any
+        // camera stop/start cycle.
         main.post { provider?.unbindAll() }
         onStateChanged?.invoke(false, false)
     }

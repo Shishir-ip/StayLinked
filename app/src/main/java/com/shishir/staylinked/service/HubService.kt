@@ -49,6 +49,8 @@ class HubService : LifecycleService() {
     private var cameraStartedAt = 0L
     private var lastCameraStopAt = 0L
     private var cameraTransition: Job? = null
+    private var cameraCooldownUntil = 0L
+    private var halWarned = false
     private var watchEnabled = false
     private var liveSessions = 0
     private var scannerMode = ""
@@ -95,7 +97,24 @@ class HubService : LifecycleService() {
             // While they're home (or presence not yet confirmed), the camera
             // stays silent — no "motion" spam from the person living there.
             cam.motionGate = {
-                !settings.presence.enabled || scanner?.isPersonAway(trackedKey()) == true
+                // Sustained away only: a brief signal flap must never open the
+                // camera and spam motion alerts while the person is home.
+                !settings.presence.enabled || scanner?.isPersonAwaySustained(trackedKey(), 30_000L) == true
+            }
+            // HAL crash loop: unbind, cool down, retry with safer stream caps.
+            cam.onFatalError = {
+                scope.launch {
+                    android.util.Log.e("SL-Hub", "Camera HAL failing repeatedly — backing off 60s (safe mode)")
+                    runCatching { stopCamera() }
+                    cameraCooldownUntil = System.currentTimeMillis() + 60_000
+                    if (!halWarned) {
+                        halWarned = true
+                        Notifier.showSimple(this@HubService, Notifier.CH_GENERAL, "Camera recovering",
+                            "This phone's camera driver rejected the stream. Retrying with safer settings in a minute.")
+                    }
+                    delay(60_000)
+                    reconcileCamera()
+                }
             }
         }
         alarm = AlarmPlayer(this)
@@ -145,6 +164,9 @@ class HubService : LifecycleService() {
         heartbeat = scope.launch {
             while (isActive) {
                 runCatching { Repo.heartbeat(uid, myId, Utils.batteryPct(this@HubService)) }
+                // Re-evaluate the sustained-away camera gate periodically, not
+                // only on state flips (the 30s threshold can elapse silently).
+                reconcileCamera()
                 delay(30_000)
             }
         }
@@ -175,6 +197,9 @@ class HubService : LifecycleService() {
                         ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE or ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
             }
             camera?.start(settings.camera)
+            // The live video source must be re-attached after every camera
+            // start, otherwise a restart leaves the feed black.
+            camera?.let { rtcHub?.attachCamera(it) }
             cameraStarted = true
             cameraStartedAt = System.currentTimeMillis()
             android.util.Log.i("SL-Hub", "Camera started (watch=$watchEnabled live=$liveSessions)")
@@ -202,7 +227,7 @@ class HubService : LifecycleService() {
      */
     private fun motionWatchActive(): Boolean =
         watchEnabled && settings.camera.motionEnabled &&
-            (!settings.presence.enabled || scanner?.isPersonAway(trackedKey()) == true)
+            (!settings.presence.enabled || scanner?.isPersonAwaySustained(trackedKey(), 30_000L) == true)
 
     /**
      * Camera runs for an active live view, or for motion watch while away.
@@ -216,9 +241,11 @@ class HubService : LifecycleService() {
         if (want) {
             cameraTransition?.cancel(); cameraTransition = null
             if (!cameraStarted && !cameraStarting) {
-                val gap = System.currentTimeMillis() - lastCameraStopAt
-                if (lastCameraStopAt > 0 && gap < MIN_CAMERA_GAP_MS) {
-                    cameraTransition = scope.launch { delay(MIN_CAMERA_GAP_MS - gap); reconcileCamera() }
+                val now = System.currentTimeMillis()
+                val wait = maxOf(cameraCooldownUntil - now,
+                    if (lastCameraStopAt > 0) MIN_CAMERA_GAP_MS - (now - lastCameraStopAt) else 0L)
+                if (wait > 0) {
+                    cameraTransition = scope.launch { delay(wait); reconcileCamera() }
                     return
                 }
                 cameraStarting = true
@@ -246,6 +273,15 @@ class HubService : LifecycleService() {
     @Synchronized
     private fun onLiveSessionEnd() {
         if (liveSessions > 0) liveSessions--
+        // Ending the live view must also silence everything it switched on:
+        // torch and alarm never stay on after the companion hangs up. Run the
+        // torch switch async — it can take a moment and must never delay the
+        // camera unbind below.
+        if (liveSessions == 0) {
+            val cam = camera
+            scope.launch { runCatching { cam?.setTorch(false) } }
+            runCatching { alarm?.stop() }
+        }
         reconcileCamera()
     }
 

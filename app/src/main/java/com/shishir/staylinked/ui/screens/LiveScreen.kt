@@ -29,6 +29,7 @@ import com.shishir.staylinked.ui.components.*
 import com.shishir.staylinked.ui.theme.AlertRed
 import com.shishir.staylinked.ui.theme.LiveGreen
 import com.shishir.staylinked.ui.theme.WarnAmber
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.webrtc.RendererCommon
 import org.webrtc.SurfaceViewRenderer
@@ -102,6 +103,48 @@ private fun LiveSession(vm: AppViewModel, hub: DeviceInfo) {
         }
     }
 
+    var retries by remember { mutableStateOf(0) }
+    fun startSession() {
+        state = "connecting"
+        scope.launch {
+            // Warm the TURN credential cache off the UI thread first.
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching { RtcCore.iceServers(vm.settings.value.turn) }
+            }
+            rtc.start(hub.id, quality, settings.camera.aspect, micPerm.status.isGranted)
+        }
+    }
+
+    // Auto-retry a failed connection a few times: a Wi-Fi↔mobile-data switch
+    // drops ICE, and a fresh offer with new candidates reconnects on its own.
+    LaunchedEffect(state) {
+        if (state == "live") { retries = 0; return@LaunchedEffect }
+        if (state == "failed" && retries < 3) {
+            delay(2500)
+            retries++
+            startSession()
+        }
+    }
+
+    // When the network comes back after a drop, re-offer automatically so the
+    // feed recovers without the user having to tap Start again.
+    val currentState by rememberUpdatedState(state)
+    DisposableEffect(hub.id) {
+        val cm = ctx.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+        val cb = object : android.net.ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: android.net.Network) {
+                // Only recover a FAILED session — never restart one the user
+                // intentionally ended.
+                if (currentState == "failed") {
+                    retries = 0
+                    startSession()
+                }
+            }
+        }
+        runCatching { cm.registerNetworkCallback(android.net.NetworkRequest.Builder().build(), cb) }
+        onDispose { runCatching { cm.unregisterNetworkCallback(cb) } }
+    }
+
     Column {
         Box(
             Modifier.fillMaxWidth().aspectRatio(16f / 9f)
@@ -119,7 +162,7 @@ private fun LiveSession(vm: AppViewModel, hub: DeviceInfo) {
                         Icon(Icons.Rounded.Videocam, null, tint = Color.White.copy(alpha = 0.6f), modifier = Modifier.size(36.dp))
                         Spacer(Modifier.height(8.dp))
                         Text(
-                            if (state == "failed") "Connection failed. Check the home phone is online — on mobile data, add a TURN relay in Settings → Live view network." else "Tap Start to watch",
+                            if (state == "failed") "Reconnecting… if this persists, make sure the home phone is online. On a different network, add a TURN relay in Settings → Live view." else "Tap Start to watch",
                             color = Color.White.copy(alpha = 0.7f), style = MaterialTheme.typography.bodySmall
                         )
                     }
@@ -155,21 +198,12 @@ private fun LiveSession(vm: AppViewModel, hub: DeviceInfo) {
             SlButton(
                 text = "Start live view",
                 icon = Icons.Rounded.PlayArrow,
-                onClick = {
-                    state = "connecting"
-                    scope.launch {
-                        // Warm the TURN credential cache off the UI thread first.
-                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                            runCatching { RtcCore.iceServers(vm.settings.value.turn) }
-                        }
-                        rtc.start(hub.id, quality, settings.camera.aspect, micPerm.status.isGranted)
-                    }
-                },
-                modifier = Modifier.fillMaxWidth(),
-                enabled = hub.online
+                onClick = { retries = 0; startSession() },
+                modifier = Modifier.fillMaxWidth()
             )
-            if (!hub.online) Text("Home phone is offline.", style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 6.dp))
+            if (!hub.online) Text("Home phone looks offline — you can still try; it may just be a delayed status.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp))
         } else {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf("auto" to "Auto", "sd" to "480p", "hd" to "720p", "fhd" to "1080p").forEach { (v, l) ->

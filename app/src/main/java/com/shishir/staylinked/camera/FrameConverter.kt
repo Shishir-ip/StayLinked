@@ -26,9 +26,9 @@ object FrameConverter {
             out.dataY, out.strideY, cw, ch)
         val cx = cw / 2; val cy = ch / 2
         val cox = ox / 2; val coy = oy / 2
-        copyPlane(u.buffer, u.rowStride, u.pixelStride, cox + coy * u.rowStride,
+        copyPlane(u.buffer, u.rowStride, u.pixelStride, cox * u.pixelStride + coy * u.rowStride,
             out.dataU, out.strideU, cx, cy)
-        copyPlane(v.buffer, v.rowStride, v.pixelStride, cox + coy * v.rowStride,
+        copyPlane(v.buffer, v.rowStride, v.pixelStride, cox * v.pixelStride + coy * v.rowStride,
             out.dataV, out.strideV, cx, cy)
         return out
     }
@@ -37,33 +37,31 @@ object FrameConverter {
         src: ByteBuffer, srcRowStride: Int, srcPixelStride: Int, srcOffset: Int,
         dst: ByteBuffer, dstRowStride: Int, width: Int, height: Int
     ) {
-        if (srcPixelStride == 1 && srcRowStride == width && dstRowStride == width) {
-            val pos = src.position()
-            src.position(srcOffset)
-            val slice = src.slice()
-            slice.limit(width * height)
-            dst.put(slice)
-            src.position(pos)
-            return
-        }
+        // Bounds-safe row copy. Camera HALs pad row strides and often truncate
+        // the final chroma row, so a naive rowStride*height read runs past the
+        // buffer limit and throws (this blacked out the whole live feed for
+        // non-16:9 crops). Absolute gets never move the source position.
+        val limit = src.limit()
+        if (srcOffset >= limit) return
         val row = ByteArray(width * srcPixelStride)
         for (r in 0 until height) {
             val rowStart = srcOffset + r * srcRowStride
+            if (rowStart >= limit) break
+            val dstRow = r * dstRowStride
             if (srcPixelStride == 1) {
+                val n = minOf(width, limit - rowStart)
                 val pos = src.position()
                 src.position(rowStart)
-                src.get(row, 0, width)
+                src.get(row, 0, n)
                 src.position(pos)
-                val dstPos = dst.position()
-                dst.position(r * dstRowStride)
-                dst.put(row, 0, width)
-                dst.position(dstPos + dstRowStride)
+                dst.position(dstRow)
+                dst.put(row, 0, n)
             } else {
                 for (c in 0 until width) {
-                    val dstPos = dst.position()
-                    dst.position(r * dstRowStride + c)
-                    dst.put(src.get(rowStart + c * srcPixelStride))
-                    dst.position(dstPos + dstRowStride)
+                    val idx = rowStart + c * srcPixelStride
+                    if (idx >= limit) break
+                    dst.position(dstRow + c)
+                    dst.put(src.get(idx))
                 }
             }
         }

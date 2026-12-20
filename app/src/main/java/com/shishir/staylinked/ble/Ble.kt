@@ -13,23 +13,37 @@ object Ble {
     val PARCEL: ParcelUuid = ParcelUuid(SERVICE_UUID)
 }
 
-/** Companion side: advertise presence so the hub can measure RSSI. */
+/** Companion side: advertise presence so the hub can measure RSSI.
+ *  Hardened for OEMs (ColorOS/MIUI) that silently kill advertising: a fresh
+ *  advertiser instance is acquired on every retry, a callback timeout detects
+ *  silent kills, and [lastError] is reported so the cause is visible remotely. */
 class CompanionAdvertiser(private val ctx: Context) {
     private var advertiser: BluetoothLeAdvertiser? = null
     private var callback: AdvertiseCallback? = null
+    private val handler = android.os.Handler(android.os.Looper.getMainLooper())
+    private var timeoutRunnable: Runnable? = null
     var advertising = false
+        private set
+    /** Human-readable reason for the last failure ("" when healthy). */
+    var lastError = ""
         private set
 
     @SuppressLint("MissingPermission")
     fun start(uid: String) {
         if (advertising) return
         val bm = ctx.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
-        val adapter = bm.adapter ?: return
-        if (!adapter.isEnabled) return
-        advertiser = adapter.bluetoothLeAdvertiser ?: return
+        val adapter = bm.adapter
+        if (adapter == null) { lastError = "no bluetooth adapter"; return }
+        if (!adapter.isEnabled) { lastError = "bluetooth off"; return }
+        // Re-acquire each time: some OEMs hand back a dead cached instance.
+        val adv = adapter.bluetoothLeAdvertiser
+        if (adv == null) { lastError = "advertiser unavailable (BLE off?)"; return }
+        advertiser = adv
+        // BALANCED + medium TX power: low-latency/high-power advertising runs
+        // the radio hard 24/7 and is the biggest battery drain on the companion.
         val settings = AdvertiseSettings.Builder()
-            .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY)
-            .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_HIGH)
+            .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_BALANCED)
+            .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_MEDIUM)
             .setConnectable(false)
             .setTimeout(0)
             .build()
@@ -38,22 +52,52 @@ class CompanionAdvertiser(private val ctx: Context) {
             .addServiceUuid(Ble.PARCEL)
             .addServiceData(Ble.PARCEL, Utils.uidHash(uid))
             .build()
-        callback = object : AdvertiseCallback() {
+        val cb = object : AdvertiseCallback() {
             override fun onStartSuccess(settingsInEffect: AdvertiseSettings?) {
-                advertising = true
+                advertising = true; lastError = ""
+                timeoutRunnable?.let { handler.removeCallbacks(it) }
                 android.util.Log.i("SL-BLE", "Companion advertising started")
             }
             override fun onStartFailure(errorCode: Int) {
                 advertising = false
-                android.util.Log.e("SL-BLE", "Advertise failed, errorCode=$errorCode")
+                lastError = "errorCode=$errorCode (${advertiseErrorName(errorCode)})"
+                timeoutRunnable?.let { handler.removeCallbacks(it) }
+                android.util.Log.e("SL-BLE", "Advertise failed: $lastError")
             }
         }
-        runCatching { advertiser?.startAdvertising(settings, data, callback) }
-            .onFailure { android.util.Log.e("SL-BLE", "startAdvertising threw (permission?)", it) }
+        callback = cb
+        // Silent-kill detection: if no callback within 6s, treat as failed so
+        // the watchdog retries instead of believing a dead advertiser is live.
+        val to = Runnable {
+            if (!advertising) {
+                lastError = "no callback (OEM silent kill / location off?)"
+                android.util.Log.w("SL-BLE", "Advertise timeout: $lastError")
+            }
+        }
+        timeoutRunnable = to
+        handler.postDelayed(to, 6000)
+        runCatching { adv.startAdvertising(settings, data, cb) }
+            .onFailure {
+                advertising = false
+                lastError = "threw: ${it.message}"
+                handler.removeCallbacks(to)
+                android.util.Log.e("SL-BLE", "startAdvertising threw (permission?)", it)
+            }
+    }
+
+    private fun advertiseErrorName(code: Int): String = when (code) {
+        AdvertiseCallback.ADVERTISE_FAILED_DATA_TOO_LARGE -> "data too large"
+        AdvertiseCallback.ADVERTISE_FAILED_TOO_MANY_ADVERTISERS -> "too many advertisers"
+        AdvertiseCallback.ADVERTISE_FAILED_ALREADY_STARTED -> "already started"
+        AdvertiseCallback.ADVERTISE_FAILED_INTERNAL_ERROR -> "internal error"
+        AdvertiseCallback.ADVERTISE_FAILED_FEATURE_UNSUPPORTED -> "unsupported"
+        else -> "unknown"
     }
 
     @SuppressLint("MissingPermission")
     fun stop() {
+        timeoutRunnable?.let { handler.removeCallbacks(it) }
+        timeoutRunnable = null
         runCatching { callback?.let { advertiser?.stopAdvertising(it) } }
         callback = null
         advertising = false
@@ -112,6 +156,32 @@ class HubScanner(private val ctx: Context) {
     private var ticking = false
     @Volatile private var rawCount = 0
     private var lastDiagMs = 0L
+    // Sustained combined presence: brief signal gaps (phone advertisers pause,
+    // addresses rotate) must never flip the person to "away" and back.
+    private var personAwaySince = 0L
+    private var personHomeSince = 0L
+
+    private fun refreshPersonState() {
+        val tk = targetAddress ?: COMPANION_KEY
+        val now = System.currentTimeMillis()
+        val present = state[tk] == State.PRESENT || state[COMPANION_KEY] == State.PRESENT
+        val away = isPersonAway(tk)
+        when {
+            present -> { if (personHomeSince == 0L) personHomeSince = now; personAwaySince = 0L }
+            away -> { if (personAwaySince == 0L) personAwaySince = now; personHomeSince = 0L }
+            else -> { personHomeSince = 0L; personAwaySince = 0L }
+        }
+    }
+
+    /** True only after the person has been continuously away for [minMs]. */
+    fun isPersonAwaySustained(targetKey: String?, minMs: Long): Boolean {
+        if (!isPersonAway(targetKey)) return false
+        return personAwaySince > 0 && System.currentTimeMillis() - personAwaySince >= minMs
+    }
+
+    /** How long the person has been continuously confirmed home. */
+    fun personHomeDurationMs(): Long =
+        if (personHomeSince > 0) System.currentTimeMillis() - personHomeSince else 0L
 
     @SuppressLint("MissingPermission")
     fun start(uid: String, targetAddress: String? = null) {
@@ -133,8 +203,11 @@ class HubScanner(private val ctx: Context) {
         if (this.targetAddress != null) {
             filters.add(ScanFilter.Builder().setDeviceAddress(this.targetAddress).build())
         }
+        // BALANCED, not LOW_LATENCY: this scan runs 24/7 in the foreground
+        // service; low-latency keeps the radio at full duty and drains battery.
+        // Presence grace periods are tens of seconds, so balanced is plenty.
         val settings = ScanSettings.Builder()
-            .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
+            .setScanMode(ScanSettings.SCAN_MODE_BALANCED)
             .setReportDelay(0)
             .build()
         callback = object : ScanCallback() {
@@ -187,6 +260,7 @@ class HubScanner(private val ctx: Context) {
                     if (now - since >= confirmMs) {
                         state[key] = State.PRESENT
                         presentSince.remove(key); belowSince.remove(key)
+                        refreshPersonState()
                         android.util.Log.i("SL-BLE", "$key confirmed PRESENT (sm=${sm.toInt()} dBm, mode=${if (disconnectMode) "disconnect" else "range"})")
                         onState?.invoke(key, "home")
                     }
@@ -196,11 +270,19 @@ class HubScanner(private val ctx: Context) {
                 if (tooWeak) {
                     val since = belowSince.getOrPut(key) { now }
                     if (now - since >= graceSeconds * 1000L) {
+                        val homeDur = personHomeDurationMs()
                         state[key] = State.AWAY
                         belowSince.remove(key); aboveSince.remove(key)
-                        android.util.Log.i("SL-BLE", "$key below ${threshold} dBm for ${graceSeconds}s — departure")
-                        onState?.invoke(key, "away")
-                        listener?.onDeparture(key)
+                        refreshPersonState()
+                        // Only a sustained home stay re-arms a departure; brief
+                        // signal flaps must not re-trigger reminders.
+                        if (isPersonAway(targetAddress ?: COMPANION_KEY) && homeDur >= 60_000L) {
+                            android.util.Log.i("SL-BLE", "$key below ${threshold} dBm for ${graceSeconds}s — departure")
+                            onState?.invoke(key, "away")
+                            listener?.onDeparture(key)
+                        } else {
+                            android.util.Log.i("SL-BLE", "$key weak, but person still home via other signal or home too brief — no departure")
+                        }
                     }
                 } else belowSince.remove(key)
             }
@@ -210,6 +292,7 @@ class HubScanner(private val ctx: Context) {
                     if (now - since >= 10_000L) {
                         state[key] = State.PRESENT
                         aboveSince.remove(key)
+                        refreshPersonState()
                         android.util.Log.i("SL-BLE", "$key back home — return")
                         onState?.invoke(key, "home")
                         listener?.onReturn(key)
@@ -228,7 +311,14 @@ class HubScanner(private val ctx: Context) {
      */
     private fun noSignalTimeoutMs(now: Long): Long {
         val screenOn = Utils.screenOn(ctx)
-        return if (screenOn) 90_000L else 240_000L
+        // Disconnect mode tracks phones whose advertisers pause for long
+        // stretches (ColorOS/doze). A real walk-out keeps the app advertising,
+        // so a longer silence window is safe and kills false departures.
+        return if (disconnectMode) {
+            if (screenOn) 180_000L else 360_000L
+        } else {
+            if (screenOn) 90_000L else 240_000L
+        }
     }
 
     private fun startTick() {
@@ -249,21 +339,29 @@ class HubScanner(private val ctx: Context) {
                         // Range mode: a real walk-out weakens gradually. If the last
                         // reading was still STRONG, silence = advertiser/scan throttling,
                         // NOT a departure — stay PRESENT (no false notification).
-                        // Disconnect mode: any sighting = present, so signal loss IS
-                        // the departure trigger (the screen-aware timeout above already
-                        // absorbs scan throttling).
                         if (!disconnectMode && lastRssi != null && lastRssi >= threshold + 10) continue
+                        val homeDur = personHomeDurationMs()
                         state[key] = State.AWAY
                         belowSince.remove(key)
-                        android.util.Log.i("SL-BLE", "No signal from $key for ${timeout / 1000}s (last=${lastRssi?.toInt()} dBm) — departure")
-                        onState?.invoke(key, "away")
-                        listener?.onDeparture(key)
+                        refreshPersonState()
+                        val tk = targetAddress ?: COMPANION_KEY
+                        // The tracked phone's BLE address rotates: this MAC key can
+                        // starve while the SAME phone is still seen under the
+                        // companion key. Never notify while any signal says home.
+                        if (isPersonAway(tk) && homeDur >= 60_000L) {
+                            android.util.Log.i("SL-BLE", "No signal from $key for ${timeout / 1000}s (last=${lastRssi?.toInt()} dBm) — departure")
+                            onState?.invoke(key, "away")
+                            listener?.onDeparture(key)
+                        } else {
+                            android.util.Log.i("SL-BLE", "$key silent, but person home via other signal or home <60s — no departure")
+                        }
                     } else {
                         // UNKNOWN since startup with total silence: assume away so
                         // motion alerts work, but NEVER send a departure reminder
                         // from an unconfirmed state (hub may have restarted at home).
                         state[key] = State.AWAY
                         presentSince.remove(key)
+                        refreshPersonState()
                         android.util.Log.i("SL-BLE", "No signal from $key since start — assuming away (silent)")
                         onState?.invoke(key, "away")
                     }

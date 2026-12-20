@@ -25,6 +25,7 @@ class RtcCompanion(
     private var sessionId: String? = null
     private var jobs: Job? = null
     private var timeoutJob: Job? = null
+    private var disconnectJob: Job? = null
     private var audioSource: AudioSource? = null
     private var audioTrack: AudioTrack? = null
     private val seen = mutableSetOf<String>()
@@ -43,6 +44,7 @@ class RtcCompanion(
         live = false
         seen.clear()
         pendingRemote.clear()
+        disconnectJob?.cancel(); disconnectJob = null
         onState?.invoke("connecting")
 
         val conn = factory.createPeerConnection(RtcCore.iceServers(turnProvider()), object : PeerConnection.Observer {
@@ -53,13 +55,28 @@ class RtcCompanion(
                     PeerConnection.IceConnectionState.CONNECTED, PeerConnection.IceConnectionState.COMPLETED -> {
                         live = true
                         timeoutJob?.cancel()
+                        disconnectJob?.cancel(); disconnectJob = null
                         onState?.invoke("live")
                     }
                     PeerConnection.IceConnectionState.FAILED -> {
                         stop()
                         onState?.invoke("failed")
                     }
-                    PeerConnection.IceConnectionState.DISCONNECTED -> onState?.invoke("connecting")
+                    PeerConnection.IceConnectionState.DISCONNECTED -> {
+                        onState?.invoke("connecting")
+                        // A network switch (Wi-Fi↔data) drops ICE. If it doesn't
+                        // recover quickly, end cleanly so the UI can re-offer with
+                        // fresh candidates instead of hanging on "Connecting…".
+                        if (disconnectJob == null) {
+                            disconnectJob = scope.launch {
+                                delay(12_000)
+                                if (!live && pc != null) {
+                                    stop()
+                                    onState?.invoke("failed")
+                                }
+                            }
+                        }
+                    }
                     else -> {}
                 }
             }
@@ -91,14 +108,16 @@ class RtcCompanion(
                 MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO,
                 RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.RECV_ONLY)
             )
-            if (micGranted) {
-                audioSource = factory.createAudioSource(MediaConstraints())
-                audioTrack = factory.createAudioTrack("companion-mic", audioSource).apply { setEnabled(false) }
-                conn.addTransceiver(
-                    audioTrack,
-                    RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.SEND_ONLY)
-                )
-            }
+            // Always negotiate a send-only mic transceiver (disabled until the
+            // user holds Talk). If it were only added when permission was already
+            // granted at start, granting it on the first hold-press would do
+            // nothing for the whole session.
+            audioSource = factory.createAudioSource(MediaConstraints())
+            audioTrack = factory.createAudioTrack("companion-mic", audioSource).apply { setEnabled(false) }
+            conn.addTransceiver(
+                audioTrack,
+                RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.SEND_ONLY)
+            )
 
             conn.createOffer(object : SdpObserver {
                 override fun onCreateSuccess(offer: SessionDescription?) {
@@ -198,6 +217,8 @@ class RtcCompanion(
         val id = sessionId
         jobs?.cancel(); jobs = null
         timeoutJob?.cancel(); timeoutJob = null
+        disconnectJob?.cancel(); disconnectJob = null
+        answerSet = false; live = false
         val conn = pc
         val at = audioTrack; val asrc = audioSource
         pc = null; audioTrack = null; audioSource = null
